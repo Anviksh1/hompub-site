@@ -50,6 +50,7 @@ footer { display: flex; align-items: center; justify-content: space-between; gap
 .item { display: flex; align-items: center; justify-content: space-between; gap: .75rem; color: inherit; text-decoration: none; }
 .item > div:first-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .item .row { margin: 0; flex-wrap: nowrap; }
+.item .row:has(:nth-child(3)) { flex-wrap: wrap; justify-content: flex-end; }
 .item .btn { padding: .4rem .7rem; font-size: .9rem; }
 .item span { font-size: .9rem; }
 .past { opacity: .65; }

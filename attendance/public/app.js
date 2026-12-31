@@ -646,7 +646,8 @@ function namesScreen(title, back, resource, rows, placeholder, extra, remove) {
           const input = h('input', { required: true, maxLength: 80, value: row.name });
           const dlg = dialog(form('Save', async () => { await api('PUT', `${resource}/${row.id}`, { name: input.value, active: row.active }); await store.refresh(); dlg.close(); render(); }, field('Name', input)), button('Cancel', () => dlg.close()));
         }),
-        row.active && remove ? button('Delete', () => remove(row), 'danger') : button(row.active ? 'Archive' : 'Restore', async () => {
+        remove && button('Delete', () => remove(row), 'danger'),
+        !(row.active && remove) && button(row.active ? 'Archive' : 'Restore', async () => {
           if (row.active && !(await confirmBox(`Move ${row.name} to the archive? Its registers are kept, and you can restore it.`, 'Archive'))) return;
           change('PUT', `${resource}/${row.id}`, { name: row.name, active: !row.active });
         })));
@@ -665,6 +666,7 @@ async function removeBatch(b) {
   try {
     const { registers } = await api('GET', `batches/${b.id}`);
     const n = data().students.filter(s => s.batch_id === b.id).length;
+    if (registers && !b.active) { toast(`${b.name} has attendance, so it stays in the archive.`); return; }
     if (!(await confirmBox(registers
       ? `Attendance has been taken for ${b.name}, so it moves to the archive. Its registers are kept, and you can restore it.`
       : `Delete ${b.name} and its ${people(n)} forever? No attendance has been taken for it. Its clinical groups are deleted too.`, registers ? 'Move to archive' : 'Delete forever'))) return;
@@ -680,6 +682,7 @@ async function removeStudents(batchId, ids) {
     const { used } = await api('GET', `batches/${batchId}`);
     const kept = ids.filter(x => used.includes(x)).length;
     const gone = ids.length - kept;
+    if (!gone && !ids.some(x => byId(data().students, x)?.active)) { toast('This student has attendance, so they stay in the archive.'); return; }
     if (!(await confirmBox([
       gone && `Delete ${people(gone)} forever? No attendance has been taken for them.`,
       kept && `${people(kept)} with attendance will move to the archive, where you can restore them. Their past marks are kept.`,
@@ -752,8 +755,8 @@ function batchScreen(id) {
         const input = h('input', { maxLength: 80, value: s.name });
         const dlg = dialog(form('Save', async () => { await api('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, name: input.value }] }); await store.refresh(); dlg.close(); render(); }, field(`Name of ${s.roll}`, input)), button('Cancel', () => dlg.close()));
       }),
-      s.active ? button('Delete', () => removeStudents(id, [s.id]), 'danger')
-        : button('Restore', () => change('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, active: true }] }))));
+      button('Delete', () => removeStudents(id, [s.id]), 'danger'),
+      !s.active && button('Restore', () => change('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, active: true }] }))));
   return page(batch.name, '#/batches',
     adder('Add regular students or names', 0, '1-77', 'To add names later, paste two columns from Excel: number, then name.'),
     adder('Add odd-batch students or names', 1, 'O1-O8', 'Start their numbers with a letter so they never clash with the regular ones.'),
