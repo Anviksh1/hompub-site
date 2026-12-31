@@ -164,6 +164,15 @@ function setupScreen(first) {
     !first && h('p', {}, h('a', { href: '#/' }, 'Back to sign in')));
 }
 
+/** Sign out on the server and show the sign-in screen. */
+async function leave() {
+  try { await api('POST', 'logout'); } catch { toast('You need the internet to sign out.'); return; }
+  store.forget();
+  Object.keys(view).forEach(k => { view[k] = null; });
+  gate = 'sign_in';
+  go('#/');
+}
+
 function changePinScreen(forced) {
   const current = pinInput();
   const next = pinInput('new-password');
@@ -175,7 +184,8 @@ function changePinScreen(forced) {
     await signedIn();
   }, field(forced ? 'The PIN your admin gave you' : 'Your present PIN', current), field('New 6-digit PIN', next), field('New PIN again', again));
   return forced
-    ? h('main', { class: 'narrow' }, h('h1', {}, 'Choose your own PIN'), h('p', {}, 'Your registers carry your name, so only you should know your PIN.'), body)
+    ? h('main', { class: 'narrow' }, h('h1', {}, 'Choose your own PIN'), h('p', {}, 'Your registers carry your name, so only you should know your PIN.'), body,
+      button('Not now, back to sign in', leave), h('p', { class: 'muted' }, 'The PIN your admin gave you will still work next time.'))
     : page('Change my PIN', '#/more', body);
 }
 
@@ -613,11 +623,7 @@ function moreScreen() {
   const signOut = async () => {
     const waiting = store.queue.length;
     if (waiting && !(await confirmBox(`${waiting} register${waiting > 1 ? 's have' : ' has'} not been uploaded. They stay on this phone, and upload only when you sign in here again.`, 'Sign out'))) return;
-    try { await api('POST', 'logout'); } catch (e) { toast('You need the internet to sign out.'); return; }
-    store.forget();
-    Object.keys(view).forEach(k => { view[k] = null; });
-    gate = 'sign_in';
-    go('#/');
+    await leave();
   };
   return page('More', null,
     h('p', { class: 'muted' }, `Signed in as ${store.me.name}, ${nameOf(d.departments, store.me.department_id)}`),
