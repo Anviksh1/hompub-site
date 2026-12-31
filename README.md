@@ -70,3 +70,12 @@ Cost: hosting stays $0. A subdomain for the referee (e.g.
 `quiz.hompub.com`) rides on the same domain as above. Note that
 GitHub Pages also serves the raw files under `quiz/public/`; there is
 no API behind them there, so the live app is always the Cloudflare URL.
+
+## HomPub Attendance
+
+`attendance/` is a second app that needs a server: theory and clinical
+registers shared by a college's departments. Like the quiz it runs on the free
+Cloudflare account, with its own Worker and database, deployed by hand through
+`.github/workflows/deploy-attendance.yml`. See
+[attendance/README.md](attendance/README.md). No student or teacher names may
+be committed to this public repository.

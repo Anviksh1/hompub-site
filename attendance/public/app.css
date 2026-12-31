@@ -1,0 +1,120 @@
+/* Colours follow the HomPub site (/style.css). Built for a phone held in one hand. */
+:root {
+  color-scheme: light dark;
+  --paper: #fbf9fe; --raised: #ffffff; --ink: #241e33; --soft: #5c5470; --accent: #5b459b; --on-accent: #ffffff;
+  --rule: #ddd4ea; --chip: #eaddff; --absent: #b3261e; --on-absent: #ffffff; --notice: #fff1cf; --low: #ffe2a8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #171320; --raised: #211a30; --ink: #ede7f6; --soft: #b6acc9; --accent: #c9b6f2; --on-accent: #1c1730;
+    --rule: #413556; --chip: #3a2e57; --absent: #ff8a80; --on-absent: #2b0704; --notice: #453614; --low: #5b4413;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.45 system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+h1 { font-size: 1.25rem; margin: 0; }
+h2 { font-size: 1rem; margin: 1.5rem 0 .5rem; }
+p { margin: .4rem 0; }
+a { color: var(--accent); }
+.muted, small { color: var(--soft); }
+.error { color: var(--absent); font-weight: 600; }
+.error:empty { display: none; }
+.loading { padding: 2rem; }
+.narrow { max-width: 26rem; margin: 0 auto; padding: 3rem 1rem; }
+.narrow h1 { font-size: 1.6rem; margin-bottom: 1rem; }
+
+.shell { max-width: 46rem; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; }
+.shell > main { flex: 1; padding: .75rem 1rem 1.5rem; }
+header { display: flex; align-items: center; gap: .5rem; padding: .75rem 1rem; padding-top: max(.75rem, env(safe-area-inset-top)); position: sticky; top: 0; background: var(--paper); border-bottom: 1px solid var(--rule); z-index: 2; }
+header p { margin: 0; font-size: .85rem; color: var(--soft); }
+.back { font-size: 2rem; line-height: 1; min-width: 44px; min-height: 44px; margin: -.4rem 0 -.4rem -.75rem; display: grid; place-items: center; text-decoration: none; }
+nav, footer { position: sticky; bottom: 0; background: var(--raised); border-top: 1px solid var(--rule); padding-bottom: env(safe-area-inset-bottom); z-index: 2; }
+nav { display: flex; }
+nav a { flex: 1; text-align: center; padding: .9rem .1rem; font-size: .82rem; color: var(--soft); text-decoration: none; border-top: 3px solid transparent; }
+nav a[aria-current] { color: var(--accent); font-weight: 700; border-color: var(--accent); }
+footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem 1rem max(.6rem, env(safe-area-inset-bottom)); }
+
+.btn { font: inherit; font-weight: 600; min-height: 44px; padding: .55rem 1rem; border: 1px solid var(--rule); border-radius: 10px; background: var(--raised); color: var(--ink); text-decoration: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.btn.danger { color: var(--absent); }
+.btn:disabled { opacity: .5; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: .6rem; margin: .6rem 0; }
+.row > .field { flex: 1 1 9rem; margin: 0; }
+.row.end { align-items: flex-end; }
+.row.big .btn { flex: 1; min-height: 72px; font-size: 1.05rem; }
+.stack { display: grid; gap: .5rem; margin-bottom: 1rem; }
+
+.card { display: block; background: var(--raised); border: 1px solid var(--rule); border-radius: 12px; padding: .8rem 1rem; margin: .6rem 0; }
+.card.notice, .card.problem { background: var(--notice); }
+.item { display: flex; align-items: center; justify-content: space-between; gap: .75rem; color: inherit; text-decoration: none; }
+.item > div:first-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.item .row { margin: 0; flex-wrap: nowrap; }
+.item .btn { padding: .4rem .7rem; font-size: .9rem; }
+.item span { font-size: .9rem; }
+.past { opacity: .65; }
+.tally { text-align: right; display: grid; white-space: nowrap; }
+.tally b { font-size: 1.15rem; }
+.item .chevron { font-size: 1.5rem; color: var(--soft); }
+.chip { background: var(--chip); border-radius: 99px; padding: .05rem .6rem; justify-self: start; }
+
+.field { display: grid; gap: .25rem; margin: .7rem 0; min-width: 0; }
+.field > span { font-weight: 600; font-size: .9rem; }
+input, select, textarea { font: inherit; width: 100%; min-width: 0; min-height: 44px; padding: .5rem .65rem; border: 1px solid var(--soft); border-radius: 8px; background: var(--paper); color: inherit; }
+.check { display: flex; gap: .6rem; align-items: center; margin: .8rem 0; }
+.check input { width: 22px; min-height: 22px; flex: none; }
+details { margin: .6rem 0; }
+summary { font-weight: 600; padding: .6rem 0; cursor: pointer; color: var(--accent); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 8px; }
+.num { font: inherit; min-height: 54px; padding: 2px; border: 1px solid var(--rule); border-radius: 10px; background: var(--raised); color: var(--ink); display: grid; place-content: center; text-align: center; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; min-width: 0; }
+.num b { font-size: 1.2rem; line-height: 1.2; }
+.num span { font-size: .65rem; line-height: 1.1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; color: inherit; }
+.num.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+/* Absent is shown by colour and by a crossed-out number, for anyone who cannot tell the red. */
+.marking .num.on { background: var(--absent); color: var(--on-absent); border-color: var(--absent); }
+.marking .num.on b { text-decoration: line-through; text-decoration-thickness: 2px; }
+.count { display: flex; gap: 1rem; }
+.count b { font-size: 1.35rem; }
+.bad { color: var(--absent); }
+
+dialog { border: 0; border-radius: 16px; padding: 1.1rem; width: min(30rem, calc(100vw - 2rem)); max-height: calc(100dvh - 3rem); background: var(--paper); color: var(--ink); }
+dialog::backdrop { background: rgb(20 14 36 / .55); }
+dialog h2 { margin-top: 0; font-size: 1.25rem; }
+dialog form.card { border: 0; padding: 0; background: none; }
+.absentees { display: grid; gap: .5rem; margin-bottom: .8rem; }
+.absentees > div { display: grid; grid-template-columns: 3.2rem 1fr; align-items: center; }
+.absentees span { font-size: .85rem; }
+.away { list-style: none; padding: 0; margin: .5rem 0; display: flex; flex-wrap: wrap; gap: .35rem .5rem; }
+.away li { background: var(--chip); border-radius: 8px; padding: .15rem .6rem; }
+.history { padding-left: 1.1rem; }
+
+.summary { width: 100%; border-collapse: collapse; }
+.summary th, .summary td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(--rule); font-weight: 400; }
+.summary thead th { font-weight: 700; }
+.summary span { display: block; font-size: .8rem; color: var(--soft); }
+.low { background: var(--low); }
+
+#toast { position: fixed; left: 50%; bottom: 5.5rem; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 2rem); background: var(--ink); color: var(--paper); border-radius: 10px; padding: .7rem 1rem; visibility: hidden; z-index: 9; }
+#toast.show { visibility: visible; }
+
+#print { display: none; }
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  body { background: #fff; color: #000; }
+  #app, #toast, dialog { display: none !important; }
+  #print { display: block; }
+  .print-page { break-after: page; font-size: 8pt; }
+  .print-page:last-child { break-after: auto; }
+  .print-page h1 { font-size: 13pt; }
+  .print-page p { margin: 1mm 0; }
+  .print-page table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+  .print-page th, .print-page td { border: .2mm solid #777; text-align: center; padding: 0; height: 4.4mm; line-height: 1.1; font-size: 7pt; overflow: hidden; white-space: nowrap; }
+  .print-page .date { font-size: 5.5pt; }
+  .print-page .date span { display: block; }
+  .print-page .name { width: 34mm; text-align: left; padding: 0 1mm; }
+  .print-page .absent, .print-page .low { font-weight: 700; background: #ddd; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .signatures { display: flex; justify-content: space-between; margin-top: 11mm; }
+  .signatures span { border-top: .2mm solid #000; width: 60mm; text-align: center; padding-top: 1mm; }
+  .page-number { text-align: right; }
+}
