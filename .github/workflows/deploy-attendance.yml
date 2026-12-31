@@ -1,0 +1,96 @@
+# Deploys HomPub Attendance (everything under attendance/) to production.
+#
+# It never runs on its own: repository → Actions → "Deploy attendance (production)"
+# → Run workflow, on branch main. It uses the same GitHub Environment, Cloudflare
+# token and approval as the quiz, but its own Worker and its own database.
+#
+# The first run creates the database and the random SESSION_KEY. The one thing left
+# to do by hand is choosing SETUP_CODE in Cloudflare (attendance/README.md).
+
+name: Deploy attendance (production)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-attendance-production
+  cancel-in-progress: false
+
+jobs:
+  production:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    defaults:
+      run:
+        shell: bash
+        working-directory: attendance
+    steps:
+      - name: Check the branch
+        working-directory: .
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then echo "::error::Run this from main."; exit 1; fi
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: attendance/package-lock.json
+
+      - name: Install, typecheck, test
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+
+      - name: Find or create the database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -u
+          find_db() { npx wrangler d1 list --json | jq -r '.[] | select(.name == "hompub-attendance") | .uuid'; }
+          ID=$(find_db)
+          if [ -z "$ID" ]; then
+            npx wrangler d1 create hompub-attendance
+            ID=$(find_db)
+          fi
+          [[ $ID =~ ^[0-9a-f-]{36}$ ]] || { echo "::error::Could not find or create the database. Check that the token has Account → D1 → Edit."; exit 1; }
+          sed -i "s/00000000-0000-0000-0000-000000000000/$ID/" wrangler.jsonc
+
+      # The bookmark is the point to restore to if a migration goes wrong.
+      - name: Update the database tables
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -u
+          BM=$(npx wrangler d1 time-travel info DB --json | jq -r '.bookmark // empty')
+          [ -n "$BM" ] || { echo "::error::Could not read the database bookmark."; exit 1; }
+          echo "Database bookmark before this deploy: $BM" >> "$GITHUB_STEP_SUMMARY"
+          npx wrangler d1 migrations apply DB --remote
+
+      # SESSION_KEY is made once and never replaced here: a new one would invalidate every PIN.
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -u
+          npx wrangler deploy 2>&1 | tee ../deploy-out.txt
+          SECRETS=$(npx wrangler secret list --format json)
+          if ! jq -e 'any(.[]; .name == "SESSION_KEY")' <<<"$SECRETS" >/dev/null; then
+            openssl rand -base64 48 | tr -d '\n' | npx wrangler secret put SESSION_KEY
+          fi
+          URL=$(grep -Eo 'https://[a-z0-9.-]+\.workers\.dev' ../deploy-out.txt | head -1 || true)
+          echo "Deployed. ${URL:-See the log for the address.}" >> "$GITHUB_STEP_SUMMARY"
+          if ! jq -e 'any(.[]; .name == "SETUP_CODE")' <<<"$SECRETS" >/dev/null; then
+            echo "**Next:** set SETUP_CODE in Cloudflare (Workers & Pages → hompub-attendance → Settings → Variables and Secrets), then open the address above." >> "$GITHUB_STEP_SUMMARY"
+          fi

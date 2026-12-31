@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hompub-attendance",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  // The pages are static assets (free, unlimited). Only /api/* reaches the Worker.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  // database_id is a placeholder: .github/workflows/deploy-attendance.yml finds the
+  // database by name (creating it the first time) and fills the id in before deploying.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hompub-attendance",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Secrets are not here: SETUP_CODE and SESSION_KEY (README, "Going live").
+  // Requests carry student data, so no request logs or traces are kept.
+  "observability": { "enabled": false }
+}

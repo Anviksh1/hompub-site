@@ -1,0 +1,20 @@
+{
+  "name": "hompub-attendance",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "HomPub Attendance: theory and clinical registers shared by a college's departments (Cloudflare Worker + D1)",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply DB --local && wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/logic.test.mjs test/xlsx.test.mjs test/auth.test.ts test/config.test.mjs",
+    "test:api": "node test/api-dev.mjs",
+    "check": "npm run typecheck && npm test && npm run test:api"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261019.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.151.1"
+  }
+}

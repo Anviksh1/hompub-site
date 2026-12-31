@@ -1,0 +1,3 @@
+# Copy to .dev.vars (git-ignored) for `npm run dev`. Local testing only; never commit real values.
+SETUP_CODE="local setup code"
+SESSION_KEY="local-session-key-change-me-0123456789abcdef"
