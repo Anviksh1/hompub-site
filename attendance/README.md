@@ -39,6 +39,11 @@ used for HomPub Quiz.
 | Groups and postings | own department | all |
 | Batches, students, teachers, departments, low-attendance % | no | yes |
 
+Deleting a student or batch removes it for good only if no attendance was ever
+taken for it. Otherwise it moves to the archive, where it can be restored, its old
+marks stay, and archived batches can still be exported under Reports. Adding an
+archived roll number again restores it.
+
 Every change to a register is kept with the teacher, the time and what it said before.
 
 ## How counting works

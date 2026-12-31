@@ -276,8 +276,7 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
       const department = existing?.department_id ?? idText(body.department_id);
       const batch = existing?.batch_id ?? idText(body.batch_id);
       needDepartment(department);
-      const members = idList(body.members);
-      await needStudents(db, batch, members);
+      const members = await knownStudents(db, batch, idList(body.members));
       await needRow(db, 'departments', department);
       await db.prepare(`INSERT INTO clinical_groups (id, department_id, batch_id, name, members, active) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET name = excluded.name, members = excluded.members, active = excluded.active`)
@@ -320,6 +319,16 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
       return { ok: true };
 
     case 'PUT students': return saveStudents(db, admin, idText(id), body);
+    case 'DELETE students': needAdmin(); return removeStudents(db, idText(id), idList(body.ids));
+    case 'DELETE batches': needAdmin(); return removeBatch(db, idText(id));
+    case 'GET batches': { // what deleting would do, so the page can say it before asking
+      needAdmin();
+      const [registers, used] = await db.batch<{ n: number }>([
+        db.prepare('SELECT COUNT(*) AS n FROM registers WHERE batch_id = ?').bind(idText(id)),
+        db.prepare(`SELECT id AS n FROM students WHERE batch_id = ?1 AND id IN (${USED_STUDENTS})`).bind(id),
+      ]);
+      return { registers: registers.results[0].n, used: used.results.map(r => r.n) };
+    }
 
     case 'PUT teachers': {
       needAdmin();
@@ -418,16 +427,49 @@ async function saveStudents(db: D1Database, admin: boolean, batchId: string, bod
   return { ok: true };
 }
 
+// Everyone who was ever on a register of batch ?1. Deleted registers count too: their history is kept.
+const USED_STUDENTS = 'SELECT j.value FROM registers r, json_each(r.roster) j WHERE r.batch_id = ?1';
+
+/** Students on any register are archived (inactive); the others are deleted for good. */
+async function removeStudents(db: D1Database, batchId: string, ids: number[]) {
+  const list = JSON.stringify(ids);
+  const [archived, deleted] = await db.batch([
+    db.prepare(`UPDATE students SET active = 0 WHERE batch_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND id IN (${USED_STUDENTS})`).bind(batchId, list),
+    db.prepare(`DELETE FROM students WHERE batch_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND id NOT IN (${USED_STUDENTS})`).bind(batchId, list),
+    db.prepare(`UPDATE clinical_groups SET members = (SELECT json_group_array(j.value) FROM json_each(clinical_groups.members) j WHERE j.value IN (SELECT id FROM students))
+      WHERE batch_id = ?1`).bind(batchId),
+  ]);
+  return { archived: archived.meta.changes, deleted: deleted.meta.changes };
+}
+
+/** A batch with registers is archived; one without is deleted with its students, groups and postings. */
+async function removeBatch(db: D1Database, batchId: string) {
+  const unused = 'NOT EXISTS (SELECT 1 FROM registers WHERE batch_id = ?1)';
+  const results = await db.batch([
+    db.prepare(`DELETE FROM postings WHERE group_id IN (SELECT id FROM clinical_groups WHERE batch_id = ?1) AND ${unused}`).bind(batchId),
+    db.prepare(`DELETE FROM clinical_groups WHERE batch_id = ?1 AND ${unused}`).bind(batchId),
+    db.prepare(`DELETE FROM students WHERE batch_id = ?1 AND ${unused}`).bind(batchId),
+    db.prepare(`DELETE FROM batches WHERE id = ?1 AND ${unused}`).bind(batchId),
+    db.prepare('UPDATE batches SET active = 0 WHERE id = ?1').bind(batchId),
+  ]);
+  return { deleted: results[3].meta.changes > 0 };
+}
+
 async function needRow(db: D1Database, table: 'departments' | 'batches', id: string): Promise<void> {
   if (!(await db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND active = 1`).bind(id).first())) {
     throw bad(`That ${table === 'batches' ? 'batch' : 'department'} does not exist or was removed.`);
   }
 }
 
-async function needStudents(db: D1Database, batchId: string, ids: number[]): Promise<void> {
-  const n = await db.prepare('SELECT COUNT(*) AS n FROM students WHERE batch_id = ? AND id IN (SELECT value FROM json_each(?))')
-    .bind(batchId, JSON.stringify(ids)).first<number>('n');
-  if (n !== ids.length) throw bad('The list has a student who is not in that batch.');
+/**
+ * The ids that still exist. A phone that was offline can send a student the admin has since
+ * deleted: that student is dropped, so the rest of the register is not lost with them.
+ */
+async function knownStudents(db: D1Database, batchId: string, ids: number[]): Promise<number[]> {
+  const { results } = await db.prepare('SELECT id, batch_id FROM students WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id')
+    .bind(JSON.stringify(ids)).all<{ id: number; batch_id: string }>();
+  if (results.some(s => s.batch_id !== batchId)) throw bad('The list has a student who is not in that batch.');
+  return results.map(s => s.id);
 }
 
 // -------------------------------------------------------------- registers
@@ -509,7 +551,12 @@ async function saveRegister(db: D1Database, me: Teacher, id: string, body: Body,
   const kind = body.kind;
   if (kind !== 'theory' && kind !== 'clinical') throw bad('Choose theory or clinical.');
   await needRow(db, 'departments', department);
-  await needStudents(db, batch, roster);
+  const known = await knownStudents(db, batch, roster);
+  if (!known.length) throw bad('The students on this register were deleted by your admin.');
+  const still = new Set(known);
+  for (const s of absent) if (!still.has(s)) delete remarks[s];
+  values.absent = JSON.stringify(absent.filter(s => still.has(s)));
+  values.remarks = JSON.stringify(remarks);
   let groupId: string | null = null;
   let groupName = '';
   if (kind === 'clinical' && body.group_id) {
@@ -525,7 +572,7 @@ async function saveRegister(db: D1Database, me: Teacher, id: string, body: Body,
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14
     WHERE ?15 = 1 OR NOT EXISTS (SELECT 1 FROM registers WHERE department_id = ?2 AND batch_id = ?3 AND kind = ?4 AND group_id IS ?5 AND date = ?7 AND deleted_at IS NULL)
     ON CONFLICT (id) DO NOTHING`)
-    .bind(id, department, batch, kind, groupId, groupName, date, time, topic, me.id, JSON.stringify(roster), values.absent, values.remarks, now, flag(body.allow_duplicate)).run();
+    .bind(id, department, batch, kind, groupId, groupName, date, time, topic, me.id, JSON.stringify(known), values.absent, values.remarks, now, flag(body.allow_duplicate)).run();
   const current = await getRegister(db, id);
   if (!inserted.meta.changes && !current) {
     const other = await db.prepare(`${SELECT_REGISTER} WHERE r.department_id = ? AND r.batch_id = ? AND r.kind = ? AND r.group_id IS ? AND r.date = ? AND r.deleted_at IS NULL LIMIT 1`)

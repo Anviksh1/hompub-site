@@ -142,6 +142,40 @@ try {
     no(await asha('PUT', `registers/${r1}`, { ...theory, version: 3 }), 409, 'deleted');
   });
 
+  await step('deleting students and batches: gone if unused, archived if attendance was taken', async () => {
+    const wrong = id();
+    ok(await admin('PUT', `batches/${wrong}`, { name: 'Wrong' }));
+    ok(await admin('PUT', `students/${wrong}`, { students: Array.from({ length: 154 }, (_, i) => ({ roll: String(i + 1), odd: 0 })) }));
+    const ids = async b => ok(await admin('GET', 'bootstrap')).students.filter(s => s.batch_id === b).map(s => s.id);
+    const all = await ids(wrong);
+    no(await asha('DELETE', `students/${wrong}`, { ids: all }), 403);
+    no(await asha('DELETE', `batches/${wrong}`), 403);
+    const g = id();
+    ok(await asha('PUT', `groups/${g}`, { department_id: med, batch_id: wrong, name: 'G', members: all.slice(75, 80) }));
+    const r = ok(await admin('DELETE', `students/${wrong}`, { ids: [...all.slice(77), roster[0]] })); // roster[0] is in another batch
+    assert.deepEqual([r.deleted, r.archived], [77, 0]);
+    assert.ok((await ids(b22)).includes(roster[0]));
+    assert.deepEqual(ok(await asha('GET', 'bootstrap')).groups.find(x => x.id === g).members, all.slice(75, 77));
+
+    // A phone that was offline still lists deleted students: the rest of its register is kept.
+    const late = ok(await asha('PUT', `registers/${id()}`, { ...theory, batch_id: wrong, roster: all.slice(70, 90), absent: [all[71], all[85]], remarks: { [all[85]]: 'x' } })).register;
+    assert.deepEqual([late.roster, late.absent, late.remarks], [all.slice(70, 77), [all[71]], {}]);
+    no(await asha('PUT', `registers/${id()}`, { ...theory, date: '2026-02-02', batch_id: wrong, roster: all.slice(80), absent: [], remarks: {} }), 400);
+
+    assert.deepEqual(ok(await admin('GET', `batches/${wrong}`)), { status: 200, registers: 1, used: all.slice(70, 77) });
+    const mixed = ok(await admin('DELETE', `students/${wrong}`, { ids: all.slice(65, 77) }));
+    assert.deepEqual([mixed.deleted, mixed.archived], [5, 7]);
+    assert.equal(ok(await admin('DELETE', `batches/${wrong}`)).deleted, false);
+    assert.equal(ok(await admin('GET', 'bootstrap')).batches.find(b => b.id === wrong).active, 0);
+
+    const p = id(); const g2 = id(); const some = (await ids(b23)).slice(0, 3);
+    ok(await asha('PUT', `groups/${g2}`, { department_id: med, batch_id: b23, name: 'G2', members: some }));
+    ok(await asha('PUT', `postings/${p}`, { group_id: g2, from_date: today, to_date: today }));
+    assert.equal(ok(await admin('DELETE', `batches/${b23}`)).deleted, true);
+    const after = ok(await admin('GET', 'bootstrap'));
+    assert.ok(!after.batches.some(b => b.id === b23) && !after.students.some(s => s.batch_id === b23) && !after.groups.some(x => x.id === g2) && !after.postings.some(x => x.id === p));
+  });
+
   await step('a removed teacher and a reset PIN sign that teacher out', async () => {
     const t = Object.fromEntries(ok(await admin('GET', 'bootstrap')).teachers.map(x => [x.name, x]));
     ok(await admin('PUT', `teachers/${t.Mira.id}`, { ...t.Mira, active: false }));

@@ -480,7 +480,7 @@ function reportsScreen() {
   const today = localDate();
   view.from ??= `${today.slice(0, 7)}-01`;
   view.to ??= today;
-  const batches = d.batches.filter(b => b.active);
+  const batches = [...active(d.batches), ...d.batches.filter(b => !b.active)]; // archived ones can still be exported
   if (!batches.length) return page('Reports', null, h('p', {}, 'There are no batches yet.'));
   if (!byId(batches, view.batch)) view.batch = batches[0].id;
   const out = h('div');
@@ -520,7 +520,7 @@ function reportsScreen() {
   const dateInput = key => h('input', { type: 'date', value: view[key], onchange: e => { view[key] = e.target.value; draw(); } });
   return page('Reports', null, h('div', { class: 'card' },
     departmentPicker(view.department, v => { view.department = v; draw(); }),
-    field('Batch', select(batches.map(b => [b.id, b.name]), view.batch, v => { view.batch = v; draw(); })),
+    field('Batch', select(batches.map(b => [b.id, b.active ? b.name : `${b.name} (archive)`]), view.batch, v => { view.batch = v; draw(); })),
     h('div', { class: 'row' }, field('From', dateInput('from')), field('To', dateInput('to')))), out);
 }
 
@@ -634,27 +634,97 @@ function moreScreen() {
 
 const needAdmin = screen => (...a) => (store.me.admin ? screen(...a) : homeScreen());
 
-/** Departments and batches are both a list of names that can be removed and restored. */
-function namesScreen(title, back, resource, rows, placeholder, extra) {
+const archive = rows => rows.length > 0 && h('details', {}, h('summary', {}, `Archive (${rows.length})`), rows);
+const people = n => `${n} student${n === 1 ? '' : 's'}`;
+
+/** Departments and batches are both a list of names that can be archived and restored. */
+function namesScreen(title, back, resource, rows, placeholder, extra, remove) {
   const name = h('input', { required: true, maxLength: 80, placeholder });
-  return page(title, back,
-    rows.map(row => h('div', { class: `card item ${row.active ? '' : 'past'}` }, h('div', {}, h('strong', {}, row.name), extra?.(row)),
+  const card = row => h('div', { class: `card item ${row.active ? '' : 'past'}` }, h('div', {}, h('strong', {}, row.name), extra?.(row)),
       h('div', { class: 'row' },
         button('Rename', () => {
           const input = h('input', { required: true, maxLength: 80, value: row.name });
           const dlg = dialog(form('Save', async () => { await api('PUT', `${resource}/${row.id}`, { name: input.value, active: row.active }); await store.refresh(); dlg.close(); render(); }, field('Name', input)), button('Cancel', () => dlg.close()));
         }),
-        button(row.active ? 'Remove' : 'Restore', async () => {
-          if (row.active && !(await confirmBox(`Remove ${row.name}? Its registers are kept, and you can restore it.`, 'Remove'))) return;
+        row.active && remove ? button('Delete', () => remove(row), 'danger') : button(row.active ? 'Archive' : 'Restore', async () => {
+          if (row.active && !(await confirmBox(`Move ${row.name} to the archive? Its registers are kept, and you can restore it.`, 'Archive'))) return;
           change('PUT', `${resource}/${row.id}`, { name: row.name, active: !row.active });
-        })))),
+        })));
+  return page(title, back, active(rows).map(card),
+    archive(rows.filter(r => !r.active).map(card)),
     form('Add', async () => { await api('PUT', `${resource}/${newId()}`, { name: name.value }); await store.refresh(); render(); }, field('New name', name)));
 }
 
 const batchesScreen = () => namesScreen('Batches', '#/more', 'batches', data().batches, '2022-23', b => {
   const n = data().students.filter(s => s.batch_id === b.id && s.active).length;
   return [h('span', {}, `${n} students`), h('a', { href: `#/batch/${b.id}` }, n ? 'Students' : 'Add students')];
-});
+}, removeBatch);
+
+/** Say exactly what will happen, then delete or archive. The server decides again when it acts. */
+async function removeBatch(b) {
+  try {
+    const { registers } = await api('GET', `batches/${b.id}`);
+    const n = data().students.filter(s => s.batch_id === b.id).length;
+    if (!(await confirmBox(registers
+      ? `Attendance has been taken for ${b.name}, so it moves to the archive. Its registers are kept, and you can restore it.`
+      : `Delete ${b.name} and its ${people(n)} forever? No attendance has been taken for it. Its clinical groups are deleted too.`, registers ? 'Move to archive' : 'Delete forever'))) return;
+    const { deleted } = await api('DELETE', `batches/${b.id}`);
+    await store.refresh();
+    toast(deleted ? `${b.name} is deleted.` : `${b.name} is in the archive.`);
+    render();
+  } catch (e) { if (!signedOut(e)) toast(e.message); }
+}
+
+async function removeStudents(batchId, ids) {
+  try {
+    const { used } = await api('GET', `batches/${batchId}`);
+    const kept = ids.filter(x => used.includes(x)).length;
+    const gone = ids.length - kept;
+    if (!(await confirmBox([
+      gone && `Delete ${people(gone)} forever? No attendance has been taken for them.`,
+      kept && `${people(kept)} with attendance will move to the archive, where you can restore them. Their past marks are kept.`,
+    ].filter(Boolean).join(' '), gone ? 'Delete' : 'Move to archive'))) return;
+    const r = await api('DELETE', `students/${batchId}`, { ids });
+    await store.refresh();
+    toast([r.deleted && `${people(r.deleted)} deleted.`, r.archived && `${people(r.archived)} moved to the archive.`].filter(Boolean).join(' '));
+    go(`#/batch/${batchId}`);
+  } catch (e) { if (!signedOut(e)) toast(e.message); }
+}
+
+/** Choose many students at once: by block, by range, or by tapping numbers. */
+function pickScreen(id) {
+  const batch = byId(data().batches, id);
+  if (!batch) return page('Batch', '#/batches', h('p', {}, 'That batch does not exist.'));
+  const students = rosterFor(data(), id);
+  const chosen = new Set();
+  const range = h('input', { placeholder: '78-154 or O9-O77' });
+  const count = h('div', { class: 'count', 'aria-live': 'polite' });
+  const remove = button('Delete', () => removeStudents(id, [...chosen]), 'danger');
+  const slot = h('div');
+  const paint = () => { count.replaceChildren(h('span', {}, h('b', {}, chosen.size), ' chosen')); remove.disabled = !chosen.size; };
+  const draw = () => {
+    slot.replaceChildren(...numberGrid(students, x => chosen.has(x), x => { if (!chosen.delete(x)) chosen.add(x); paint(); }, ['chosen', 'not chosen']).flat(Infinity).filter(Boolean));
+    paint();
+  };
+  const pick = list => { list.forEach(s => chosen.add(s.id)); draw(); };
+  draw();
+  return h('div', { class: 'shell' },
+    h('header', {}, h('a', { class: 'back', href: `#/batch/${id}`, 'aria-label': 'Back' }, '‹'), h('h1', {}, `Delete from ${batch.name}`)),
+    h('main', {}, h('p', { class: 'muted' }, 'Tap the students to delete. Those with attendance move to the archive instead.'),
+      h('div', { class: 'row' }, button('All regular', () => pick(students.filter(s => !s.odd))),
+        students.some(s => s.odd) && button('All odd batch', () => pick(students.filter(s => s.odd))),
+        button('Clear', () => { chosen.clear(); draw(); })),
+      h('div', { class: 'row end' }, field('Choose a range', range), button('Choose', () => {
+        const { students: wanted, errors } = parseStudents(range.value.replace(/,/g, '\n'), 0);
+        if (errors.length) { toast(errors[0]); return; }
+        const rolls = new Set(wanted.map(w => w.roll));
+        const found = students.filter(s => rolls.has(s.roll));
+        toast(`${found.length} chosen from that range.`);
+        range.value = '';
+        pick(found);
+      })), slot),
+    h('footer', {}, count, remove));
+}
 const departmentsScreen = () => namesScreen('Departments', '#/more', 'departments', data().departments, 'Department name', d => h('span', {}, `${data().teachers.filter(t => t.active && t.department_id === d.id).length} teachers`));
 
 function batchScreen(id) {
@@ -669,7 +739,8 @@ function batchScreen(id) {
       // An existing number keeps its block; warn rather than silently ignore the other one.
       const clash = rows.find(r => students.some(s => s.roll === r.roll && s.odd !== odd));
       if (clash) throw new Error(`${clash.roll} is already in the ${odd ? 'regular' : 'odd-batch'} list.`);
-      await api('PUT', `students/${id}`, { students: rows });
+      // Listing a number again brings it back if it was archived.
+      await api('PUT', `students/${id}`, { students: rows.map(r => ({ ...r, active: true })) });
       await store.refresh();
       toast(`${rows.length} saved.`);
       render();
@@ -681,14 +752,15 @@ function batchScreen(id) {
         const input = h('input', { maxLength: 80, value: s.name });
         const dlg = dialog(form('Save', async () => { await api('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, name: input.value }] }); await store.refresh(); dlg.close(); render(); }, field(`Name of ${s.roll}`, input)), button('Cancel', () => dlg.close()));
       }),
-      button(s.active ? 'Remove' : 'Restore', async () => {
-        if (s.active && !(await confirmBox(`Remove ${s.roll} from new registers? Past registers keep their marks, and you can restore the student.`, 'Remove'))) return;
-        change('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, active: !s.active }] });
-      })));
+      s.active ? button('Delete', () => removeStudents(id, [s.id]), 'danger')
+        : button('Restore', () => change('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, active: true }] }))));
   return page(batch.name, '#/batches',
     adder('Add regular students or names', 0, '1-77', 'To add names later, paste two columns from Excel: number, then name.'),
     adder('Add odd-batch students or names', 1, 'O1-O8', 'Start their numbers with a letter so they never clash with the regular ones.'),
-    h('h2', {}, `${students.filter(s => s.active).length} students`), students.map(line));
+    h('h2', {}, people(active(students).length)),
+    active(students).length > 0 && link('Delete several at once', `#/pick/${id}`),
+    active(students).map(line),
+    archive(students.filter(s => !s.active).map(line)));
 }
 
 function teachersScreen() {
@@ -725,7 +797,7 @@ function teachersScreen() {
 const SCREENS = {
   '': homeScreen, new: (kind, group) => newClassScreen(kind === 'theory' ? 'theory' : 'clinical', group), mark: markScreen, register: registerScreen,
   registers: registersScreen, reports: reportsScreen, postings: postingsScreen, group: groupScreen, more: moreScreen, pin: () => changePinScreen(false),
-  batches: needAdmin(batchesScreen), batch: needAdmin(batchScreen), teachers: needAdmin(teachersScreen), departments: needAdmin(departmentsScreen),
+  batches: needAdmin(batchesScreen), batch: needAdmin(batchScreen), pick: needAdmin(pickScreen), teachers: needAdmin(teachersScreen), departments: needAdmin(departmentsScreen),
 };
 
 function render() {
