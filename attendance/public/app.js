@@ -1,10 +1,11 @@
 // The page: screens, navigation and forms. Text is only ever set as text (h()), never as HTML.
 
 import {
-  classTime, classTitle, describeChange, isLow, localDate, newId, parseStudents, postedOn, rosterFor,
-  shareText, showDate, sortStudents, summarise,
+  DAYS, classTime, classTitle, coverage, describeChange, isLow, localDate, newId, ownerOf, parseStudents, parseTopics, postedOn, rosterFor,
+  rosterOn, rotateFromMonday, shareText, showDate, sortStudents, summarise, takenBy, topicsFromRows, weekday,
 } from './logic.js';
 import { api, store } from './store.js';
+import { readSheets } from './xlsx-read.js';
 import { excelRegister, printPages } from './reports.js';
 
 const app = document.getElementById('app');
@@ -40,7 +41,8 @@ const byId = (list, id) => list.find(x => x.id === id);
 const active = list => list.filter(x => x.active);
 const nameOf = (list, id) => byId(list, id)?.name ?? '';
 const go = hash => { if (location.hash === hash) render(); else location.hash = hash; };
-const myRegister = r => store.me.admin || !r.teacher_id || r.teacher_id === store.me.id;
+/** Mirrors the server's rule: an admin, the teacher, or the operator who entered it, for 24 hours. */
+const myRegister = r => store.me.admin || r.waiting || (store.me.deo ? r.entered_by === store.me.id && Date.now() - r.created_at < 86_400_000 : r.teacher_id === store.me.id);
 
 const field = (label, input, hint) => h('label', { class: 'field' }, h('span', {}, label), input, hint && h('small', {}, hint));
 const select = (options, value, onchange) => h('select', { onchange: e => onchange?.(e.target.value) },
@@ -191,7 +193,7 @@ function changePinScreen(forced) {
 
 // ------------------------------------------------------------- page frame
 
-const TABS = [['#/', 'Home'], ['#/registers', 'Registers'], ['#/reports', 'Reports'], ['#/postings', 'Postings'], ['#/more', 'More']];
+const TABS = [['#/', 'Home'], ['#/registers', 'Registers'], ['#/reports', 'Reports'], ['#/roster', 'Roster'], ['#/more', 'More']];
 
 function page(title, back, ...children) {
   const here = `#/${(location.hash.split('/')[1] || '')}`;
@@ -207,7 +209,7 @@ function registerCard(r) {
   return h('a', { class: `card item ${r.problem ? 'problem' : ''}`, href: `#/register/${r.id}` },
     h('div', {}, h('strong', {}, `${classTitle(r)} · ${nameOf(data().batches, r.batch_id)}`),
       h('span', {}, `${showDate(r.date)}, ${r.time}${r.topic ? ` · ${r.topic}` : ''}`),
-      h('span', { class: 'muted' }, r.problem ? r.problem.message : r.waiting ? 'Waiting for internet' : r.teacher_name)),
+      h('span', { class: 'muted' }, r.problem ? r.problem.message : r.waiting ? 'Waiting for internet' : takenBy(r))),
     h('div', { class: 'tally' }, h('b', {}, `${r.roster.length - r.absent.length}/${r.roster.length}`), h('span', {}, 'present')));
 }
 
@@ -220,16 +222,16 @@ function homeScreen() {
   const problems = store.registers().filter(r => r.problem && r.date !== today);
   const batches = active(d.batches);
   const start = batches.length
-    ? h('div', { class: 'row big' }, link('Theory class', '#/new/theory', 'primary'), link('Clinical class', '#/new/clinical', 'primary'))
+    ? h('div', { class: 'row big' }, !store.me.deo && link('Theory class', '#/new/theory', 'primary'), link('Clinical class', '#/new/clinical', 'primary'))
     : h('div', { class: 'card' }, h('p', {}, 'There are no batches yet.'),
       store.me.admin ? link('Add the first batch', '#/batches', 'primary') : h('p', {}, 'Ask your admin to add them.'));
   return page(showDate(today), null,
-    h('p', { class: 'muted' }, `${store.me.name}, ${nameOf(d.departments, store.me.department_id)}`),
+    h('p', { class: 'muted' }, `${store.me.name}, ${nameOf(d.departments, store.me.department_id)}${store.me.deo ? ', data entry' : ''}`),
     draft && h('div', { class: 'card notice' }, h('p', {}, `Unfinished: ${classTitle(draft)}, ${nameOf(d.batches, draft.batch_id)}, ${showDate(draft.date)}`),
       h('div', { class: 'row' }, button('Discard', async () => { if (await confirmBox('Discard the unfinished register?', 'Discard')) { store.draft = null; render(); } }), link('Continue', '#/mark', 'primary'))),
     start,
-    posted.length > 0 && [h('h2', {}, 'Posted with you today'), posted.map(({ group, posting }) => h('a', { class: 'card item', href: `#/new/clinical/${group.id}` },
-      h('div', {}, h('strong', {}, `${group.name} · ${nameOf(d.batches, group.batch_id)}`), h('span', {}, `${rosterFor(d, group.batch_id, group).length} students, until ${showDate(posting.to_date)}`)),
+    posted.length > 0 && [h('h2', {}, 'Clinical batches with you today'), posted.map(({ batch, roster, group }) => h('a', { class: 'card item', href: `#/new/clinical/${batch.id}/${group.id}` },
+      h('div', {}, h('strong', {}, `${group.name} · ${batch.name}`), h('span', {}, `${roster.time}, ${rosterFor(d, batch.id, group).length} students`)),
       h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›')))],
     problems.length > 0 && [h('h2', {}, 'Needs your attention'), problems.map(registerCard)],
     h('h2', {}, 'Taken today'),
@@ -238,50 +240,104 @@ function homeScreen() {
 
 // ------------------------------------------------------------- add a class
 
-function newClassScreen(kind, groupId) {
+function newClassScreen(kind, batchId, groupId) {
   const d = data();
   const departments = active(d.departments);
-  const chosen = groupId && byId(d.groups, groupId);
+  const posted = postedOn(d, store.me.department_id, localDate());
   const s = {
-    department: chosen?.department_id ?? store.me.department_id,
-    batch: chosen?.batch_id ?? localStorage.getItem('att.batch') ?? '',
-    group: chosen?.id ?? null, // null = follow the posting; '' = whole batch
+    department: store.me.department_id,
+    batch: batchId ?? (kind === 'clinical' ? posted[0]?.batch.id : null) ?? localStorage.getItem('att.batch') ?? '',
+    group: groupId ?? null, // null = follow the roster; '' = whole batch
+    subject: '', // '' = the department's own subject
+    syllabus: [],
   };
+  let timeTouched = false;
   const date = h('input', { type: 'date', required: true, value: localDate(), max: localDate(), onchange: () => draw() });
-  const time = h('input', { type: 'time', required: true, value: classTime() });
+  const time = h('input', { type: 'time', required: true, value: classTime(), onchange: () => { timeTouched = true; } });
   const topic = h('input', { maxLength: 200, placeholder: 'Optional' });
   const batches = active(d.batches);
   if (!batches.length) return page('Add class', '#/', h('p', {}, 'There are no batches yet.'));
+  const colleagues = d.teachers.filter(t => t.active && !t.deo && t.department_id === store.me.department_id);
+  const teacher = select([['', 'Choose'], ...colleagues.map(t => [t.id, t.name])], '');
+  teacher.required = true;
   const slot = h('div');
-  let roster = [];
+  const syllabus = h('div');
+  let list = [];
+  const owner = () => ownerOf({ subject_id: s.subject, department_id: s.department });
+  const drawSyllabus = () => syllabus.replaceChildren(syllabusField(owner(), () => s.syllabus, v => { s.syllabus = v; }));
 
   function draw() {
     if (!byId(batches, s.batch)) s.batch = batches[0].id;
-    const groups = active(d.groups).filter(g => g.department_id === s.department && g.batch_id === s.batch);
-    const posted = date.value ? postedOn(d, s.department, date.value).filter(p => p.group.batch_id === s.batch) : [];
-    const groupNow = kind === 'theory' ? '' : s.group !== null && (s.group === '' || byId(groups, s.group)) ? s.group : posted[0]?.group.id ?? '';
-    roster = rosterFor(d, s.batch, groupNow && byId(groups, groupNow));
+    const roster = date.value ? rosterOn(d, s.batch, date.value) : null;
+    const groups = roster?.groups ?? [];
+    const here = g => g.days[weekday(date.value)] === s.department;
+    s.groupNow = kind === 'theory' ? null : byId(groups, s.group === null ? groups.find(here)?.id : s.group) ?? null;
+    if (kind === 'clinical' && s.groupNow && !timeTouched) time.value = roster.time;
+    list = rosterFor(d, s.batch, s.groupNow);
+    const again = () => { s.syllabus = []; draw(); drawSyllabus(); };
     slot.replaceChildren(
-      store.me.admin && departments.length > 1 ? field('Department', select(departments.map(x => [x.id, x.name]), s.department, v => { s.department = v; s.group = null; draw(); })) : '',
+      store.me.admin && departments.length > 1 ? field('Department', select(departments.map(x => [x.id, x.name]), s.department, v => { s.department = v; s.group = null; again(); })) : '',
+      kind === 'theory' && active(d.subjects).length ? field('Subject', select([['', nameOf(d.departments, s.department)], ...active(d.subjects).map(x => [x.id, x.name])], s.subject, v => { s.subject = v; again(); })) : '',
       field('Batch', select(batches.map(b => [b.id, b.name]), s.batch, v => { s.batch = v; s.group = null; draw(); })),
-      kind === 'clinical' ? field('Group', select([...groups.map(g => [g.id, posted.some(p => p.group.id === g.id) ? `${g.name} (posted)` : g.name]), ['', 'Whole batch']], groupNow, v => { s.group = v; draw(); }),
-        posted.length ? null : groups.length ? 'No group of this batch is posted on this date. Choose one.' : 'Your department has no groups yet. Add them under Postings.') : '',
-      h('p', { class: 'muted' }, `${roster.length} students`));
-    s.groupNow = groupNow;
+      kind === 'clinical' ? field('Clinical batch', select([...groups.map(g => [g.id, here(g) ? `${g.name} (on the roster)` : g.name]), ['', 'Whole batch']], s.groupNow?.id ?? '', v => { s.group = v; draw(); }),
+        !roster ? 'This batch has no roster for that date. Your admin adds it under Roster.' : groups.some(here) ? null : `The roster has no clinical batch in ${nameOf(d.departments, s.department)} that day. Choose one.`) : '',
+      h('p', { class: 'muted' }, `${list.length} students`));
   }
   draw();
+  drawSyllabus();
   return page(kind === 'theory' ? 'Theory class' : 'Clinical class', '#/',
     form('Mark attendance', async () => {
-      if (!roster.length) throw new Error('This list has no students yet.');
+      if (!list.length) throw new Error('This list has no students yet.');
       if (store.draft && !(await confirmBox('You have an unfinished register. Discard it and start this one?', 'Discard it'))) return;
       localStorage.setItem('att.batch', s.batch);
+      const t = store.me.deo ? byId(colleagues, teacher.value) : store.me;
       store.draft = {
         id: newId(), version: 0, department_id: s.department, batch_id: s.batch, kind,
-        group_id: s.groupNow || null, group_name: s.groupNow ? nameOf(d.groups, s.groupNow) : '',
-        date: date.value, time: time.value, topic: topic.value.trim(), roster: roster.map(x => x.id), absent: [], remarks: {},
+        group_id: s.groupNow?.id ?? null, group_name: s.groupNow?.name ?? '',
+        subject_id: s.subject || null, subject_name: nameOf(d.subjects, s.subject), syllabus: s.syllabus,
+        teacher_id: t.id, teacher_name: t.name, entered_name: store.me.deo ? store.me.name : null,
+        date: date.value, time: time.value, topic: topic.value.trim(), roster: list.map(x => x.id), absent: [], remarks: {},
       };
       go('#/mark');
-    }, slot, h('div', { class: 'row' }, field('Date', date), field('Time', time)), field('Topic', topic)));
+    }, store.me.deo && field('Teacher who took the class', teacher), slot, h('div', { class: 'row' }, field('Date', date), field('Time', time)), field('Topic', topic), syllabus));
+}
+
+/** "Syllabus topics (optional)": what is chosen, and a searchable list to change it. Nothing if the subject has no list. */
+function syllabusField(owner, value, onchange) {
+  const topics = data().syllabus.filter(t => t.owner === owner && (t.active || value().includes(t.id)));
+  if (!topics.length) return '';
+  const box = h('div', { class: 'field' });
+  const paint = () => box.replaceChildren(h('span', {}, 'Syllabus topics'),
+    ...topics.filter(t => value().includes(t.id)).map(t => h('div', { class: 'picked' }, t.title)),
+    button(value().length ? 'Change topics' : 'Choose from syllabus (optional)', open));
+  function open() {
+    const chosen = new Set(value());
+    const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search topics', oninput: () => draw() });
+    const list = h('div', { class: 'topics' });
+    const unit = section => { // ticks or clears every point of a topic
+      const ids = topics.filter(t => t.section === section).map(t => t.id);
+      const full = ids.every(x => chosen.has(x));
+      return h('label', { class: 'check unit' }, h('input', { type: 'checkbox', checked: full, onchange: () => {
+        ids.forEach(x => (full ? chosen.delete(x) : chosen.add(x)));
+        const at = list.scrollTop;
+        draw();
+        list.scrollTop = at;
+      } }), section);
+    };
+    const draw = () => {
+      const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const found = topics.filter(t => words.every(w => `${t.section} ${t.title}`.toLowerCase().includes(w)));
+      list.replaceChildren(...(found.length ? found.flatMap((t, i) => [
+        t.section && t.section !== found[i - 1]?.section ? unit(t.section) : '',
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chosen.has(t.id), onchange: e => { if (e.target.checked) chosen.add(t.id); else chosen.delete(t.id); const at = list.scrollTop; draw(); list.scrollTop = at; } }), t.title),
+      ]).filter(Boolean) : [h('p', { class: 'muted' }, 'No topic matches.')]));
+    };
+    draw();
+    const d = dialog(h('h2', {}, 'Syllabus topics'), search, list, h('div', { class: 'row' }, button('Cancel', () => d.close()),
+      button('Done', () => { onchange([...chosen].sort((a, b) => a - b)); paint(); d.close(); }, 'primary')));
+  }
+  paint();
+  return box;
 }
 
 // ------------------------------------------------------------ mark numbers
@@ -306,6 +362,8 @@ function numberGrid(students, isOn, toggle, words) {
 
 const studentsOf = register => sortStudents(register.roster.map(id => byId(data().students, id)).filter(Boolean));
 
+const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+
 function markScreen() {
   const draft = store.draft;
   if (!draft) return homeScreen();
@@ -326,9 +384,11 @@ function markScreen() {
     const date = h('input', { type: 'date', value: draft.date, max: localDate(), required: true });
     const time = h('input', { type: 'time', value: draft.time, required: true });
     const topic = h('input', { maxLength: 200, value: draft.topic, placeholder: 'Optional' });
+    let topics = draft.syllabus ?? [];
+    const syllabus = syllabusField(ownerOf(draft), () => topics, v => { topics = v; });
     const remarks = away.map(s => [s, h('input', { maxLength: 100, value: draft.remarks[s.id] || '', placeholder: 'Remark (optional)', 'aria-label': `Remark for ${s.roll}` })]);
     const keep = () => {
-      Object.assign(draft, { date: date.value, time: time.value, topic: topic.value.trim(), remarks: Object.fromEntries(remarks.filter(([, i]) => i.value.trim()).map(([s, i]) => [s.id, i.value.trim()])) });
+      Object.assign(draft, { date: date.value, time: time.value, topic: topic.value.trim(), syllabus: topics, remarks: Object.fromEntries(remarks.filter(([, i]) => i.value.trim()).map(([s, i]) => [s.id, i.value.trim()])) });
       store.draft = draft;
     };
     const d = dialog(h('h2', {}, `${draft.roster.length - away.length} present, ${away.length} absent`),
@@ -342,14 +402,15 @@ function markScreen() {
         go(`#/register/${draft.id}`);
         sendNow(draft.id);
       },
-      h('div', { class: 'row' }, field('Date', date), field('Time', time)), field('Topic', topic),
+      h('div', { class: 'row' }, field('Date', date), field('Time', time)), field('Topic', topic), syllabus,
       remarks.length > 0 && h('div', { class: 'absentees' }, remarks.map(([s, input]) => h('div', {}, h('b', {}, s.roll), h('div', {}, s.name && h('span', {}, s.name), input))))),
       button('Back to the numbers', () => { keep(); d.close(); }));
   }
 
   // The same class, already saved by someone: say so before the marking, not after it.
   const twin = draft.version === 0 && store.registers().find(r => r.id !== draft.id && r.date === draft.date && r.kind === draft.kind
-    && r.batch_id === draft.batch_id && r.department_id === draft.department_id && (r.group_id ?? null) === draft.group_id);
+    && r.batch_id === draft.batch_id && ownerOf(r) === ownerOf(draft) && (r.group_id ?? null) === draft.group_id
+    && (r.kind === 'clinical' || Math.abs(minutes(r.time) - minutes(draft.time)) < 60));
   return h('div', { class: 'shell marking' },
     h('header', {}, h('a', { class: 'back', href: '#/', 'aria-label': 'Back' }, '‹'),
       h('div', {}, h('h1', {}, `${classTitle(draft)} · ${nameOf(data().batches, draft.batch_id)}`), h('p', {}, `${showDate(draft.date)}, ${draft.time}`))),
@@ -378,7 +439,8 @@ function registerScreen(id) {
   if (!r) return page('Register', '#/registers', h('p', {}, 'This register is not on this phone. Open it from Registers.'));
   const students = studentsOf(r);
   const absent = students.filter(s => r.absent.includes(s.id));
-  const message = shareText(r, { batch: nameOf(d.batches, r.batch_id), department: nameOf(d.departments, r.department_id), students: d.students });
+  const message = shareText(r, { batch: nameOf(d.batches, r.batch_id), department: nameOf(d.departments, r.department_id), students: d.students, syllabus: d.syllabus });
+  const covered = d.syllabus.filter(t => r.syllabus?.includes(t.id));
   const share = async () => {
     if (navigator.share) { try { await navigator.share({ text: message }); return; } catch (e) { if (e.name === 'AbortError') return; } }
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener');
@@ -409,7 +471,7 @@ function registerScreen(id) {
       const { changes } = await api('GET', `registers/${id}/changes`);
       const states = [...changes.map(c => c.before), r];
       const rollOf = sid => byId(d.students, sid)?.roll ?? '?';
-      history.replaceChildren(h('ul', { class: 'history' }, h('li', {}, `Taken by ${r.teacher_name}, ${new Date(r.created_at).toLocaleString()}`),
+      history.replaceChildren(h('ul', { class: 'history' }, h('li', {}, `Taken by ${takenBy(r)}, ${new Date(r.created_at).toLocaleString()}`),
         changes.map((c, i) => h('li', {}, `${c.teacher}, ${new Date(c.at).toLocaleString()}: ${describeChange(c.before, states[i + 1], rollOf) || 'no change'}`))));
     } catch (e) { if (!signedOut(e)) toast(e.message); }
   };
@@ -432,12 +494,12 @@ function registerScreen(id) {
   return page(classTitle(r), '#/registers', problem,
     h('div', { class: 'card' },
       h('p', {}, `${nameOf(d.batches, r.batch_id)}, ${nameOf(d.departments, r.department_id)}`),
-      h('p', {}, `${showDate(r.date)}, ${r.time}`), r.topic && h('p', {}, `Topic: ${r.topic}`),
+      h('p', {}, `${showDate(r.date)}, ${r.time}`), r.topic && h('p', {}, `Topic: ${r.topic}`), covered.length > 0 && h('p', {}, `Syllabus: ${covered.map(t => t.title).join('; ')}`),
       h('p', { class: 'count' }, h('span', {}, 'Present ', h('b', {}, r.roster.length - r.absent.length)), h('span', { class: 'bad' }, 'Absent ', h('b', {}, r.absent.length))),
       absent.length ? h('ul', { class: 'away' }, absent.map(s => h('li', {}, h('b', {}, s.roll), ' ', s.name, r.remarks[s.id] && h('em', {}, ` ${r.remarks[s.id]}`)))) : h('p', {}, 'No one was absent.'),
-      h('p', { class: 'muted' }, r.waiting ? (r.problem ? '' : 'Saved on this phone, waiting to upload.') : `Saved. Taken by ${r.teacher_name}.`)),
+      h('p', { class: 'muted' }, r.waiting ? (r.problem ? '' : 'Saved on this phone, waiting to upload.') : `Saved. Taken by ${takenBy(r)}.`)),
     h('div', { class: 'row' }, button('Share on WhatsApp', share, 'primary'), button('Copy text', copy)),
-    myRegister(r) && h('div', { class: 'row' }, !r.problem && button('Edit', edit), !r.waiting && button('Delete', remove, 'danger')),
+    myRegister(r) && h('div', { class: 'row' }, !r.problem && button('Edit', edit), !r.waiting && !store.me.deo && button('Delete', remove, 'danger')),
     !r.waiting && [button('Who changed this?', showHistory), history]);
 }
 
@@ -445,7 +507,7 @@ function registerScreen(id) {
 
 const monthEnd = month => { const [y, m] = month.split('-').map(Number); return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`; };
 const departmentPicker = (value, onchange) => (store.me.admin && active(data().departments).length > 1 ? field('Department', select(active(data().departments).map(x => [x.id, x.name]), value, onchange)) : '');
-const view = { department: null, month: null, from: null, to: null, batch: null };
+const view = { owner: null, department: null, month: null, from: null, to: null, batch: null };
 
 function registersScreen() {
   view.department ??= store.me.department_id;
@@ -474,9 +536,15 @@ function registersScreen() {
 
 // --------------------------------------------------------- reports, exports
 
+/** What a report or syllabus can be for: your department (an admin: every one), then the shared subjects. */
+const owners = () => [
+  ...data().departments.filter(x => (store.me.admin ? x.active : x.id === store.me.department_id)).map(x => [`d:${x.id}`, x.name]),
+  ...(store.me.deo ? [] : active(data().subjects).map(x => [`s:${x.id}`, x.name])),
+];
+
 function reportsScreen() {
   const d = data();
-  view.department ??= store.me.department_id;
+  view.owner ??= `d:${store.me.department_id}`;
   const today = localDate();
   view.from ??= `${today.slice(0, 7)}-01`;
   view.to ??= today;
@@ -492,26 +560,32 @@ function reportsScreen() {
     out.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
     let registers;
     try {
-      ({ registers } = await api('GET', `registers?department=${view.department}&batch=${view.batch}&from=${view.from}&to=${view.to}`));
+      ({ registers } = await api('GET', `registers?${view.owner[0] === 's' ? 'subject' : 'department'}=${view.owner.slice(2)}&batch=${view.batch}&from=${view.from}&to=${view.to}`));
     } catch (e) {
       if (mine === turn && !signedOut(e)) out.replaceChildren(h('p', { class: 'error' }, `${e.message} Reports need the internet, so that every teacher's classes are counted.`));
       return;
     }
     if (mine !== turn) return;
+    registers = registers.filter(r => ownerOf(r) === view.owner); // a department's list also has its shared-subject classes
     const ctx = {
-      department: nameOf(d.departments, view.department), batch: nameOf(d.batches, view.batch), from: view.from, to: view.to,
+      syllabus: d.syllabus.filter(t => t.owner === view.owner),
+      department: owners().find(([v]) => v === view.owner)?.[1] ?? '', batch: nameOf(d.batches, view.batch), from: view.from, to: view.to,
       low: d.low_percent, students: d.students.filter(s => s.batch_id === view.batch), registers,
     };
     const rows = summarise(ctx.students, registers);
     const held = kind => registers.filter(r => r.kind === kind).length;
     const cell = t => h('td', { class: isLow(t, d.low_percent) ? 'low' : '' }, t.held ? [h('b', {}, `${t.percent}%`), h('span', {}, `${t.present}/${t.held}`)] : '–');
     const waiting = store.queue.length;
+    const topics = coverage(ctx.syllabus, registers);
+    const done = topics.filter(t => t.dates.length).length;
     out.replaceChildren(
       waiting ? h('p', { class: 'card notice' }, `${waiting} register${waiting > 1 ? 's' : ''} on this phone ${waiting > 1 ? 'are' : 'is'} not uploaded yet, so not counted here.`) : '',
       h('p', {}, `${held('theory')} theory and ${held('clinical')} clinical classes. Below ${d.low_percent}% is highlighted.`),
       registers.length ? h('div', { class: 'row' },
         button('Download Excel', () => download(excelRegister(ctx), `attendance ${ctx.batch} ${ctx.department} ${ctx.from} to ${ctx.to}.xlsx`), 'primary'),
         button('PDF or print', () => print(ctx))) : '',
+      topics.length ? h('details', {}, h('summary', {}, `Syllabus: ${done} of ${topics.length} topics covered in these dates`),
+        topics.map(t => h('p', { class: t.dates.length ? '' : 'muted' }, t.dates.length ? '✓ ' : '', t.title, h('small', {}, t.dates.length ? ` ${t.dates.map(showDate).join(', ')}` : ' not yet')))) : '',
       registers.length ? h('table', { class: 'summary' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Student'), h('th', {}, 'Theory'), h('th', {}, 'Clinical'))),
         h('tbody', {}, rows.map(row => h('tr', {}, h('th', { scope: 'row' }, h('b', {}, row.student.roll), row.student.name && h('span', {}, row.student.name)), cell(row.theory), cell(row.clinical))))) : '');
@@ -519,7 +593,7 @@ function reportsScreen() {
   draw();
   const dateInput = key => h('input', { type: 'date', value: view[key], onchange: e => { view[key] = e.target.value; draw(); } });
   return page('Reports', null, h('div', { class: 'card' },
-    departmentPicker(view.department, v => { view.department = v; draw(); }),
+    owners().length > 1 && field('Subject', select(owners(), view.owner, v => { view.owner = v; draw(); })),
     field('Batch', select(batches.map(b => [b.id, b.active ? b.name : `${b.name} (archive)`]), view.batch, v => { view.batch = v; draw(); })),
     h('div', { class: 'row' }, field('From', dateInput('from')), field('To', dateInput('to')))), out);
 }
@@ -541,78 +615,143 @@ function print(ctx) {
   window.print();
 }
 
-// ------------------------------------------------------ groups and postings
+// ----------------------------------------------------------------- roster
 
-function postingsScreen() {
+/** Roll numbers of a group as they would be typed: "71-77, O1-O9". */
+function rangesOf(students) {
+  const out = [];
+  for (const s of sortStudents(students)) {
+    const [, prefix, n] = /^(.*?)(\d+)$/.exec(s.roll) ?? [null, s.roll, ''];
+    const last = out.at(-1);
+    if (last && n && last.prefix === prefix && last.to === Number(n) - 1 && !/^0/.test(n)) last.to = Number(n);
+    else out.push({ prefix, text: s.roll, from: Number(n), to: Number(n) });
+  }
+  return out.map(r => (r.to > r.from ? `${r.text}-${r.prefix}${r.to}` : r.text)).join(', ');
+}
+const membersOf = (batchId, g) => data().students.filter(s => s.batch_id === batchId && s.active && g.members.includes(s.id));
+
+function rosterTable(roster, mine, today) {
   const d = data();
-  view.department ??= store.me.department_id;
-  const today = localDate();
-  const groups = active(d.groups).filter(g => g.department_id === view.department);
-  const groupIds = new Set(groups.map(g => g.id));
-  const label = g => `${g.name} · ${nameOf(d.batches, g.batch_id)}`;
-  const postings = d.postings.filter(p => groupIds.has(p.group_id));
-  const chosen = { id: groups[0]?.id };
-  const from = h('input', { type: 'date', required: true, value: today });
-  const to = h('input', { type: 'date', required: true });
-  return page('Postings', null, departmentPicker(view.department, v => { view.department = v; render(); }),
-    h('h2', {}, 'Groups'),
-    groups.map(g => h('a', { class: 'card item', href: `#/group/${g.id}` }, h('div', {}, h('strong', {}, label(g)), h('span', {}, `${rosterFor(d, g.batch_id, g).length} students`)), h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'))),
-    active(d.batches).length ? link('Add a group', '#/group/new') : h('p', { class: 'muted' }, 'Add a batch first.'),
-    groups.length > 0 && [
-      h('h2', {}, 'Who is posted when'),
-      postings.map(p => h('div', { class: `card item ${p.to_date < today ? 'past' : ''}` },
-        h('div', {}, h('strong', {}, label(byId(groups, p.group_id))), h('span', {}, `${showDate(p.from_date)} to ${showDate(p.to_date)}`),
-          p.from_date <= today && p.to_date >= today && h('span', { class: 'chip' }, 'Posted now')),
-        button('Remove', async () => { if (await confirmBox('Remove this posting? Registers already taken are kept.', 'Remove')) change('DELETE', `postings/${p.id}`, {}, 'Posting removed.'); }))),
-      form('Add posting', async () => {
-        await api('PUT', `postings/${newId()}`, { group_id: chosen.id, from_date: from.value, to_date: to.value });
-        await store.refresh();
-        toast('Posting added.');
-        render();
-      }, field('Group', select(groups.map(g => [g.id, label(g)]), chosen.id, v => { chosen.id = v; })), h('div', { class: 'row' }, field('First day', from), field('Last day', to)))]);
+  return h('div', { class: 'scroll' }, h('table', { class: 'roster' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Day'), roster.groups.map(g => h('th', {}, g.name, h('span', {}, rangesOf(membersOf(roster.batch_id, g))))))),
+    h('tbody', {}, DAYS.map((name, i) => h('tr', { class: today === i + 1 ? 'today' : '' }, h('th', { scope: 'row' }, name.slice(0, 3)),
+      roster.groups.map(g => h('td', { class: g.days[i + 1] === mine ? 'mine' : '' }, nameOf(d.departments, g.days[i + 1]) || '–')))))));
 }
 
-function groupScreen(id) {
+function rosterScreen() {
   const d = data();
-  const existing = id !== 'new' && byId(d.groups, id);
-  if (id !== 'new' && !existing) return page('Group', '#/postings', h('p', {}, 'That group no longer exists.'));
+  const today = localDate();
   const batches = active(d.batches);
-  const g = existing ? { ...existing } : { id: newId(), department_id: view.department ?? store.me.department_id, batch_id: batches[0]?.id, name: '', members: [] };
-  const members = new Set(g.members);
-  const name = h('input', { required: true, maxLength: 40, value: g.name, placeholder: 'Group A' });
-  const quick = h('input', { placeholder: '1-20 or O1-O4' });
-  const slot = h('div');
-  const draw = () => {
-    const students = rosterFor(d, g.batch_id);
-    const count = h('p', { class: 'muted' });
-    const paint = () => { count.textContent = `${students.filter(s => members.has(s.id)).length} chosen. Tap a number to add or remove it.`; };
-    paint();
-    slot.replaceChildren(count, ...numberGrid(students, x => members.has(x), x => { if (!members.delete(x)) members.add(x); paint(); }, ['in the group', 'not in the group']).flat(Infinity).filter(Boolean));
-  };
-  const addRange = () => {
-    const { students: wanted, errors } = parseStudents(quick.value.replace(/,/g, '\n'), 0);
-    const inBatch = new Map(rosterFor(d, g.batch_id).map(s => [s.roll, s.id]));
-    const missing = wanted.filter(w => !inBatch.has(w.roll)).map(w => w.roll);
-    if (errors.length) { toast(errors[0]); return; }
-    wanted.forEach(w => inBatch.has(w.roll) && members.add(inBatch.get(w.roll)));
-    toast(missing.length ? `Not in this batch: ${missing.slice(0, 8).join(', ')}` : `${wanted.length} added.`);
-    quick.value = '';
-    draw();
-  };
-  draw();
-  const save = async active => {
-    await api('PUT', `groups/${g.id}`, { department_id: g.department_id, batch_id: g.batch_id, name: name.value, members: [...members], active });
+  return page('Roster', null,
+    !batches.length && h('p', {}, 'There are no batches yet.'),
+    batches.map(b => {
+      const all = d.rosters.filter(r => r.batch_id === b.id).sort((x, y) => y.from_date.localeCompare(x.from_date));
+      const current = rosterOn(d, b.id, today);
+      const tools = r => store.me.admin && h('div', { class: 'row' }, link('Edit', `#/edit-roster/${b.id}/${r.id}`), link('Copy to a new roster', `#/edit-roster/${b.id}/${r.id}/copy`),
+        button('Delete', async () => { if (await confirmBox(`Delete the ${b.name} roster that starts on ${showDate(r.from_date)}? Registers already taken are kept.`, 'Delete')) change('DELETE', `rosters/${r.id}`, {}, 'Roster deleted.'); }, 'danger'));
+      const show = r => [h('p', {}, `${r.from_date > today ? 'Starts' : 'From'} ${showDate(r.from_date)}, at ${r.time}`), rosterTable(r, store.me.department_id, r === current ? weekday(today) : null), tools(r)];
+      const old = all.filter(r => r.from_date < (current?.from_date ?? ''));
+      return [h('h2', {}, b.name),
+        all.filter(r => r.from_date > today).map(show), current && show(current),
+        !all.length && h('p', { class: 'muted' }, store.me.admin ? 'No roster yet.' : 'No roster yet. Your admin adds it.'),
+        !all.length && store.me.admin && link('Add a roster', `#/edit-roster/${b.id}`, 'primary'),
+        old.length > 0 && h('details', {}, h('summary', {}, `Earlier rosters (${old.length})`), old.map(show))];
+    }));
+}
+
+function editRosterScreen(batchId, rosterId, copy) {
+  const d = data();
+  const batch = byId(d.batches, batchId);
+  const source = rosterId && byId(d.rosters, rosterId);
+  if (!batch || (rosterId && !source)) return page('Roster', '#/roster', h('p', {}, 'That roster no longer exists.'));
+  const students = rosterFor(d, batchId);
+  const departments = active(d.departments);
+  let groups = source ? source.groups.map(g => ({ ...g, text: rangesOf(membersOf(batchId, g)) })) : ['A', 'B', 'C', 'D', 'E', 'F'].map(name => ({ id: newId(), name, text: '', days: {} }));
+  const from = h('input', { type: 'date', required: true, value: source && !copy ? source.from_date : localDate() });
+  const time = h('input', { type: 'time', required: true, value: source?.time ?? '09:00' });
+  const groupBox = h('div');
+  const dayBox = h('div');
+
+  const drawGroups = () => groupBox.replaceChildren(...groups.map(g => h('div', { class: 'group-row' },
+    h('input', { required: true, maxLength: 40, value: g.name, 'aria-label': 'Name of the clinical batch', oninput: e => { g.name = e.target.value; }, onchange: () => drawDays() }),
+    h('input', { required: true, value: g.text, placeholder: '1-16', 'aria-label': `Numbers in ${g.name}`, oninput: e => { g.text = e.target.value; } }),
+    groups.length > 1 && button('✕', () => { groups = groups.filter(x => x !== g); drawGroups(); drawDays(); }))),
+  button('Add a clinical batch', () => { groups.push({ id: newId(), name: String.fromCharCode(65 + groups.length), text: '', days: {} }); drawGroups(); drawDays(); }));
+
+  const drawDays = () => dayBox.replaceChildren(...DAYS.flatMap((name, i) => [
+    h('fieldset', {}, h('legend', {}, name), groups.map(g => h('label', { class: 'day-row' }, h('span', {}, g.name),
+      select([['', '–'], ...departments.map(x => [x.id, x.name])], g.days[i + 1] ?? '', v => { if (v) g.days[i + 1] = v; else delete g.days[i + 1]; })))),
+    i === 0 ? h('div', {}, button('Fill Tuesday to Saturday by rotation', () => {
+      if (groups.some(g => !g.days[1])) { toast('Choose a department for every clinical batch on Monday first.'); return; }
+      groups = rotateFromMonday(groups);
+      drawDays();
+      toast('Filled. Check it against the printed roster.');
+    }), h('p', { class: 'muted' }, 'For rosters where each batch moves one department on every day: A takes on Tuesday what B had on Monday.')) : '',
+  ]).filter(Boolean));
+  drawGroups();
+  drawDays();
+
+  return page(source ? (copy ? 'New roster' : 'Edit roster') : 'New roster', '#/roster', form('Save roster', async () => {
+    const byRoll = new Map(students.map(s => [s.roll, s.id]));
+    const taken = new Map();
+    const rows = groups.map(g => {
+      const { students: wanted, errors } = parseStudents(g.text.replace(/,/g, '\n'), 0);
+      if (errors.length) throw new Error(`${g.name}: ${errors[0]}`);
+      const missing = wanted.filter(w => !byRoll.has(w.roll)).map(w => w.roll);
+      if (missing.length) throw new Error(`${g.name}: ${missing.slice(0, 5).join(', ')} ${missing.length > 1 ? 'are' : 'is'} not in ${batch.name}. Add ${missing.length > 1 ? 'them' : 'it'} under Batches and students first.`);
+      const twice = wanted.find(w => taken.has(w.roll));
+      if (twice) throw new Error(`${twice.roll} is in both ${taken.get(twice.roll)} and ${g.name}.`);
+      wanted.forEach(w => taken.set(w.roll, g.name));
+      return { id: g.id, name: g.name, members: wanted.map(w => byRoll.get(w.roll)), days: g.days };
+    });
+    const clash = DAYS.flatMap((name, i) => rows.filter((g, n) => g.days[i + 1] && rows.findIndex(x => x.days[i + 1] === g.days[i + 1]) < n).map(g => `${name}: two batches in ${nameOf(d.departments, g.days[i + 1])}`));
+    const left = students.filter(s => !taken.has(s.roll));
+    const empty = rows.reduce((n, g) => n + DAYS.filter((_, i) => !g.days[i + 1]).length, 0);
+    const doubts = [left.length && `${left.length} students are in no clinical batch: ${rangesOf(left)}.`, empty && `${empty} boxes are blank.`, clash.length && `${clash.slice(0, 3).join('; ')}.`].filter(Boolean);
+    if (doubts.length && !(await confirmBox(`${doubts.join(' ')} Save anyway?`, 'Save anyway'))) return;
+    await api('PUT', `rosters/${source && !copy ? source.id : newId()}`, { batch_id: batchId, from_date: from.value, time: time.value, groups: rows });
     await store.refresh();
-    toast(active ? 'Group saved.' : 'Group removed.');
-    go('#/postings');
+    toast('Roster saved.');
+    go('#/roster');
+  },
+  h('p', {}, h('strong', {}, batch.name)),
+  h('div', { class: 'row' }, field('Starts on', from), field('Time', time)),
+  h('h2', {}, 'Clinical batches'), h('p', { class: 'muted' }, 'Name and roll numbers, for example 71-77, O1-O9.'), groupBox,
+  h('h2', {}, 'Who goes where'), departments.length < groups.length && h('p', {}, 'Some departments may be missing. ', h('a', { href: '#/departments' }, 'Add departments')), dayBox));
+}
+
+// --------------------------------------------------------------- syllabus
+
+function syllabusScreen() {
+  const d = data();
+  view.owner ??= `d:${store.me.department_id}`;
+  const topics = d.syllabus.filter(t => t.owner === view.owner && t.active);
+  const text = h('textarea', { rows: 6, required: true, placeholder: 'Unit\tTopic' });
+  const file = h('input', { type: 'file', required: true, accept: '.xlsx' });
+  const save = async rows => {
+    if (!rows.length) throw new Error('No topics were found.');
+    const subject = owners().find(([v]) => v === view.owner)[1];
+    if (!(await confirmBox(`Add ${rows.length} topics to ${subject}? The first is "${rows[0].title}" and the last is "${rows.at(-1).title}". Any already listed stay as they are.`, 'Add topics'))) return;
+    await api('PUT', 'syllabus/list', { owner: view.owner, topics: rows });
+    await store.refresh();
+    toast('Topics saved.');
+    render();
   };
-  return page(existing ? g.name : 'New group', '#/postings', form('Save group', () => save(true),
-    field('Name', name),
-    existing ? h('p', {}, nameOf(d.batches, g.batch_id)) : field('Batch', select(batches.map(b => [b.id, b.name]), g.batch_id, v => { g.batch_id = v; members.clear(); draw(); })),
-    h('div', { class: 'row end' }, field('Add numbers', quick), button('Add', addRange)), slot),
-  existing && button('Remove this group', async () => {
-    if (await confirmBox('Remove this group? Registers already taken are kept.', 'Remove')) save(false).catch(e => { if (!signedOut(e)) toast(e.message); });
-  }, 'danger'));
+  const remove = async (list, what) => {
+    if (await confirmBox(`Remove ${what}? Registers that already name ${list.length > 1 ? 'them' : 'it'} keep ${list.length > 1 ? 'them' : 'it'}.`, 'Remove')) change('DELETE', 'syllabus/list', { ids: list.map(t => t.id) }, 'Removed.');
+  };
+  return page('Syllabus topics', '#/more', field('Subject', select(owners(), view.owner, v => { view.owner = v; render(); })),
+    form('Add from Excel', async () => {
+      if (file.files[0].size > 5_000_000) throw new Error('That file is too big.');
+      const sheets = (await readSheets(file.files[0])).map(topicsFromRows);
+      await save((sheets.find(s => s.named) ?? sheets[0])?.topics ?? []);
+    }, field('Excel file', file, 'The sheet needs the headings Topic and Point. Topic No, Point No, Paper and Term are used if they are there.')),
+    h('details', {}, h('summary', {}, 'Type or paste topics instead'),
+      form('Add topics', () => save(parseTopics(text.value)), field('Paste topics', text, 'Two columns from Excel (unit, topic), or one topic on each line.'))),
+    h('h2', {}, `${topics.length} topics`),
+    topics.length > 1 && button('Remove all', () => remove(topics, `all ${topics.length} topics`), 'danger'),
+    topics.map((t, i) => [t.section && t.section !== topics[i - 1]?.section && h('h3', {}, t.section),
+      h('div', { class: 'card item' }, h('div', {}, t.title), button('Remove', () => remove([t], `"${t.title}"`)))]));
 }
 
 // ------------------------------------------------------------ more / admin
@@ -627,7 +766,7 @@ function moreScreen() {
   };
   return page('More', null,
     h('p', { class: 'muted' }, `Signed in as ${store.me.name}, ${nameOf(d.departments, store.me.department_id)}`),
-    store.me.admin && [h('h2', {}, 'Admin'), h('div', { class: 'stack' }, link('Batches and students', '#/batches'), link('Teachers', '#/teachers'), link('Departments', '#/departments')),
+    store.me.admin && [h('h2', {}, 'Admin'), h('div', { class: 'stack' }, link('Batches and students', '#/batches'), link('Teachers and operators', '#/teachers'), link('Departments', '#/departments'), link('Shared subjects', '#/subjects'), link('Syllabus topics', '#/syllabus')),
       form('Save', async () => { await api('PUT', 'settings', { low_percent: Number(low.value) }); await store.refresh(); toast('Saved.'); }, field('Highlight attendance below (%)', low, 'Check the figure your university requires.'))],
     h('h2', {}, 'You'), h('div', { class: 'stack' }, link('Change my PIN', '#/pin'), button('Sign out', signOut)));
 }
@@ -651,7 +790,7 @@ function namesScreen(title, back, resource, rows, placeholder, extra, remove) {
           if (row.active && !(await confirmBox(`Move ${row.name} to the archive? Its registers are kept, and you can restore it.`, 'Archive'))) return;
           change('PUT', `${resource}/${row.id}`, { name: row.name, active: !row.active });
         })));
-  return page(title, back, active(rows).map(card),
+  return page(title, back, resource === 'subjects' && h('p', { class: 'muted' }, 'Only theory subjects taught by several departments. Their attendance is counted separately from any department.'), active(rows).map(card),
     archive(rows.filter(r => !r.active).map(card)),
     form('Add', async () => { await api('PUT', `${resource}/${newId()}`, { name: name.value }); await store.refresh(); render(); }, field('New name', name)));
 }
@@ -669,7 +808,7 @@ async function removeBatch(b) {
     if (registers && !b.active) { toast(`${b.name} has attendance, so it stays in the archive.`); return; }
     if (!(await confirmBox(registers
       ? `Attendance has been taken for ${b.name}, so it moves to the archive. Its registers are kept, and you can restore it.`
-      : `Delete ${b.name} and its ${people(n)} forever? No attendance has been taken for it. Its clinical groups are deleted too.`, registers ? 'Move to archive' : 'Delete forever'))) return;
+      : `Delete ${b.name} and its ${people(n)} forever? No attendance has been taken for it. Its rosters are deleted too.`, registers ? 'Move to archive' : 'Delete forever'))) return;
     const { deleted } = await api('DELETE', `batches/${b.id}`);
     await store.refresh();
     toast(deleted ? `${b.name} is deleted.` : `${b.name} is in the archive.`);
@@ -728,6 +867,7 @@ function pickScreen(id) {
       })), slot),
     h('footer', {}, count, remove));
 }
+const subjectsScreen = () => namesScreen('Shared subjects', '#/more', 'subjects', data().subjects, 'Research Methodology', null);
 const departmentsScreen = () => namesScreen('Departments', '#/more', 'departments', data().departments, 'Department name', d => h('span', {}, `${data().teachers.filter(t => t.active && t.department_id === d.id).length} teachers`));
 
 function batchScreen(id) {
@@ -772,10 +912,10 @@ function teachersScreen() {
     const s = { department: t?.department_id ?? store.me.department_id };
     const name = h('input', { required: true, maxLength: 80, value: t?.name ?? '' });
     const pin = h('input', { inputMode: 'numeric', maxLength: 6, required: !t, autocomplete: 'off' });
-    const admin = h('input', { type: 'checkbox', checked: !!t?.admin });
     const mine = t?.id === store.me.id;
-    const dlg = dialog(form(t ? 'Save' : 'Add teacher', async () => {
-      await api('PUT', `teachers/${t?.id ?? newId()}`, { name: name.value, department_id: s.department, admin: admin.checked, active: t?.active ?? 1, ...(pin.value ? { pin: pin.value } : {}) });
+    const role = select([['teacher', 'Teacher'], ['deo', 'Data entry operator'], ['admin', 'Admin']], t?.admin ? 'admin' : t?.deo ? 'deo' : 'teacher');
+    const dlg = dialog(form(t ? 'Save' : 'Add account', async () => {
+      await api('PUT', `teachers/${t?.id ?? newId()}`, { name: name.value, department_id: s.department, admin: role.value === 'admin', deo: role.value === 'deo', active: t?.active ?? 1, ...(pin.value ? { pin: pin.value } : {}) });
       await store.refresh();
       dlg.close();
       toast(pin.value ? `Tell ${name.value} the PIN. They choose their own at first sign-in.` : 'Saved.');
@@ -783,24 +923,24 @@ function teachersScreen() {
     }, field('Name', name, 'They type this name to sign in.'),
     field('Department', select(active(d.departments).map(x => [x.id, x.name]), s.department, v => { s.department = v; })),
     !mine && field(t ? 'New 6-digit PIN' : 'First 6-digit PIN', pin, t ? 'Only if they forgot theirs.' : null),
-    h('label', { class: 'check' }, admin, 'Admin: sees every department, manages lists')), button('Cancel', () => dlg.close()));
+    !mine && field('Account type', role, 'An operator enters clinical attendance for the teachers of this department only. An admin sees every department and manages the lists.')), button('Cancel', () => dlg.close()));
   };
-  return page('Teachers', '#/more', button('Add a teacher', () => edit(null), 'primary'),
+  return page('Teachers and operators', '#/more', button('Add a teacher or operator', () => edit(null), 'primary'),
     d.teachers.map(t => h('div', { class: `card item ${t.active ? '' : 'past'}` },
-      h('div', {}, h('strong', {}, t.name), h('span', {}, `${nameOf(d.departments, t.department_id)}${t.admin ? ', admin' : ''}`), t.must_change_pin && t.active ? h('span', { class: 'muted' }, 'Has not signed in with their own PIN yet') : null),
+      h('div', {}, h('strong', {}, t.name), h('span', {}, `${nameOf(d.departments, t.department_id)}${t.admin ? ', admin' : t.deo ? ', data entry operator' : ''}`), t.must_change_pin && t.active ? h('span', { class: 'muted' }, 'Has not signed in with their own PIN yet') : null),
       h('div', { class: 'row' }, button('Edit', () => edit(t)),
         t.id !== store.me.id && button(t.active ? 'Remove' : 'Restore', async () => {
           if (t.active && !(await confirmBox(`Remove ${t.name}? They are signed out, and their registers are kept.`, 'Remove'))) return;
-          change('PUT', `teachers/${t.id}`, { name: t.name, department_id: t.department_id, admin: t.admin, active: !t.active });
+          change('PUT', `teachers/${t.id}`, { name: t.name, department_id: t.department_id, admin: t.admin, deo: t.deo, active: !t.active });
         })))));
 }
 
 // ----------------------------------------------------------------- router
 
 const SCREENS = {
-  '': homeScreen, new: (kind, group) => newClassScreen(kind === 'theory' ? 'theory' : 'clinical', group), mark: markScreen, register: registerScreen,
-  registers: registersScreen, reports: reportsScreen, postings: postingsScreen, group: groupScreen, more: moreScreen, pin: () => changePinScreen(false),
-  batches: needAdmin(batchesScreen), batch: needAdmin(batchScreen), pick: needAdmin(pickScreen), teachers: needAdmin(teachersScreen), departments: needAdmin(departmentsScreen),
+  '': homeScreen, new: (kind, batch, group) => newClassScreen(kind === 'theory' && !store.me.deo ? 'theory' : 'clinical', batch, group), mark: markScreen, register: registerScreen,
+  registers: registersScreen, reports: reportsScreen, roster: rosterScreen, 'edit-roster': needAdmin(editRosterScreen), more: moreScreen, pin: () => changePinScreen(false),
+  batches: needAdmin(batchesScreen), batch: needAdmin(batchScreen), pick: needAdmin(pickScreen), teachers: needAdmin(teachersScreen), departments: needAdmin(departmentsScreen), subjects: needAdmin(subjectsScreen), syllabus: needAdmin(syllabusScreen),
 };
 
 function render() {

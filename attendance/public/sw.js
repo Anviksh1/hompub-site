@@ -3,7 +3,7 @@
 // page keeps its own data (store.js).
 
 const CACHE = 'attendance-shell-1';
-const SHELL = ['/', '/app.css', '/app.js', '/store.js', '/logic.js', '/reports.js', '/xlsx.js', '/manifest.webmanifest', '/icon-192.png', '/favicon-32.png'];
+const SHELL = ['/', '/app.css', '/app.js', '/store.js', '/logic.js', '/reports.js', '/xlsx.js', '/xlsx-read.js', '/manifest.webmanifest', '/icon-192.png', '/favicon-32.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

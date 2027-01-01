@@ -107,7 +107,8 @@ try {
   await step('the same class twice is caught, even at the same moment', async () => {
     const dup = no(await ravi('PUT', `registers/${id()}`, theory), 409, 'duplicate');
     assert.match(dup.message, /Asha already took/);
-    ok(await ravi('PUT', `registers/${id()}`, { ...theory, time: '14:00', allow_duplicate: true }));
+    ok(await ravi('PUT', `registers/${id()}`, { ...theory, time: '10:30', allow_duplicate: true }));
+    ok(await ravi('PUT', `registers/${id()}`, { ...theory, time: '14:00' })); // a second lecture that day
     const both = await Promise.all([asha, ravi].map(c => c('PUT', `registers/${id()}`, { ...theory, date: '2026-01-05' })));
     assert.deepEqual(both.map(r => r.status).sort(), [200, 409]);
   });
@@ -119,19 +120,75 @@ try {
     }
   });
 
-  await step('groups and postings', async () => {
-    const g = id(); const p = id();
-    ok(await asha('PUT', `groups/${g}`, { department_id: med, batch_id: b22, name: 'Group A', members: roster.slice(0, 20) }));
-    no(await mira('PUT', `groups/${g}`, { name: 'Stolen', members: [] }), 403);
-    no(await mira('PUT', `postings/${id()}`, { group_id: g, from_date: today, to_date: today }), 403);
-    no(await asha('PUT', `postings/${p}`, { group_id: g, from_date: '2026-01-10', to_date: '2026-01-01' }), 400);
-    ok(await asha('PUT', `postings/${p}`, { group_id: g, from_date: today, to_date: today }));
-    no(await mira('DELETE', `postings/${p}`), 403);
-    const c = ok(await ravi('PUT', `registers/${id()}`, { ...theory, kind: 'clinical', group_id: g, roster: roster.slice(0, 20), absent: [], remarks: {} })).register;
-    assert.equal(c.group_name, 'Group A');
-    assert.equal(ok(await asha('GET', 'bootstrap')).postings.length, 1);
-    assert.equal(ok(await mira('GET', 'bootstrap')).groups.length, 0);
-    ok(await asha('DELETE', `postings/${p}`));
+  await step('weekly rosters are the admin\'s, and every teacher sees them', async () => {
+    const A = id(); const B = id();
+    const roster1 = { batch_id: b22, from_date: '2026-12-28', time: '11:00', groups: [
+      { id: A, name: 'A', members: roster.slice(0, 14), days: { 1: med, 2: surg } }, { id: B, name: 'B', members: roster.slice(14, 28), days: { 1: surg, 2: med } }] };
+    no(await asha('PUT', `rosters/${id()}`, roster1), 403);
+    const rid = id();
+    ok(await admin('PUT', `rosters/${rid}`, roster1));
+    no(await admin('PUT', `rosters/${id()}`, roster1), 400); // same start date
+    no(await admin('PUT', `rosters/${id()}`, { ...roster1, from_date: '2027-01-04', groups: [roster1.groups[0], { ...roster1.groups[1], members: [roster[0]] }] }), 400); // in two groups
+    no(await admin('PUT', `rosters/${id()}`, { ...roster1, from_date: '2027-01-04', groups: [{ ...roster1.groups[0], days: { 1: id() } }] }), 400);
+    assert.deepEqual(ok(await mira('GET', 'bootstrap')).rosters[0].groups, roster1.groups.map(g => ({ ...g })));
+    const c = ok(await ravi('PUT', `registers/${id()}`, { ...theory, kind: 'clinical', group_id: A, roster: roster.slice(0, 14), absent: [], remarks: {} })).register;
+    assert.equal(c.group_name, 'A');
+    no(await asha('DELETE', `rosters/${rid}`), 403);
+    ok(await admin('DELETE', `rosters/${rid}`));
+    // taken offline, uploaded after the roster was removed
+    assert.equal(ok(await ravi('PUT', `registers/${id()}`, { ...theory, kind: 'clinical', group_id: B, group_name: 'B', roster: roster.slice(14, 28), absent: [], remarks: {} })).register.group_name, 'B');
+  });
+
+  await step('an operator enters clinical attendance for teachers of one department, and nothing else', async () => {
+    const deo = client(); const t = Object.fromEntries(ok(await admin('GET', 'bootstrap')).teachers.map(x => [x.name, x]));
+    no(await admin('PUT', `teachers/${id()}`, { name: 'Op', department_id: med, pin: '739154', deo: true, admin: true }), 400);
+    ok(await admin('PUT', `teachers/${id()}`, { name: 'Op', department_id: med, pin: '739154', deo: true }));
+    ok(await deo('POST', 'login', { name: 'Op', pin: '739154' }));
+    ok(await deo('POST', 'pin', { current: '739154', next: '260815' }));
+    const b = ok(await deo('GET', 'bootstrap'));
+    assert.deepEqual(b.teachers.map(x => x.name).sort(), ['Asha', 'Dr. Head', 'Op', 'Ravi']);
+    const rid = id();
+    const entry = { ...theory, kind: 'clinical', date: '2026-12-29', teacher_id: t.Asha.id };
+    no(await deo('PUT', `registers/${id()}`, { ...entry, kind: 'theory' }), 403);
+    no(await deo('PUT', `registers/${id()}`, { ...entry, department_id: surg }), 403);
+    no(await deo('PUT', `registers/${id()}`, { ...entry, teacher_id: t.Mira.id }), 400);
+    no(await deo('PUT', `registers/${id()}`, { ...entry, teacher_id: undefined }), 400);
+    const saved = ok(await deo('PUT', `registers/${rid}`, entry)).register;
+    assert.deepEqual([saved.teacher_name, saved.entered_name], ['Asha', 'Op']);
+    ok(await deo('PUT', `registers/${rid}`, { ...entry, version: 1, absent: [] }));
+    no(await deo('DELETE', `registers/${rid}`, { version: 2 }), 403);
+    no(await deo('PUT', `registers/${r1}`, { ...theory, version: 3, absent: [roster[1]] }), 403);
+    no(await deo('GET', `registers?subject=${id()}&from=${today}&to=${today}`), 403);
+    no(await ravi('PUT', `registers/${rid}`, { ...entry, version: 2 }), 403);
+    ok(await asha('PUT', `registers/${rid}`, { ...entry, version: 2, absent: [roster[9]] })); // the teacher it is for
+    ok(await asha('DELETE', `registers/${rid}`, { version: 3 }));
+    // a teacher cannot sign as someone else
+    assert.equal(ok(await ravi('PUT', `registers/${id()}`, { ...entry, date: '2026-12-30' })).register.teacher_name, 'Ravi');
+  });
+
+  await step('shared subjects count across departments; syllabus topics belong to a subject', async () => {
+    const rm = id();
+    no(await asha('PUT', `subjects/${rm}`, { name: 'Research' }), 403);
+    ok(await admin('PUT', `subjects/${rm}`, { name: 'Research' }));
+    no(await asha('PUT', 'syllabus', { owner: `d:${med}`, topics: [{ title: 'x' }] }), 403);
+    ok(await admin('PUT', 'syllabus', { owner: `d:${med}`, topics: [{ section: 'Unit 1', title: 'Fever' }, { section: 'Unit 1', title: 'Cough' }] }));
+    ok(await admin('PUT', 'syllabus', { owner: `d:${med}`, topics: [{ section: 'Unit 1', title: 'Cough' }, { section: 'Unit 2', title: 'Pain' }] }));
+    ok(await admin('PUT', 'syllabus', { owner: `s:${rm}`, topics: [{ title: 'Design' }] }));
+    const topics = ok(await asha('GET', 'bootstrap')).syllabus;
+    assert.deepEqual(topics.map(x => x.title), ['Fever', 'Cough', 'Pain', 'Design']);
+    assert.deepEqual(ok(await mira('GET', 'bootstrap')).syllabus.map(x => x.title), ['Design']);
+    const [fever, cough, , design] = topics.map(x => x.id);
+    const day = '2026-12-20'; const q = `subject=${rm}&from=${day}&to=${day}`;
+    const own = ok(await asha('PUT', `registers/${id()}`, { ...theory, date: day, syllabus: [fever, design] })).register;
+    assert.deepEqual(own.syllabus, [fever]); // not another subject's topic
+    const shared = ok(await asha('PUT', `registers/${id()}`, { ...theory, date: day, subject_id: rm, syllabus: [design] })).register; // not a duplicate of the class above
+    assert.deepEqual([shared.subject_name, shared.syllabus], ['Research', [design]]);
+    no(await mira('PUT', `registers/${id()}`, { ...theory, department_id: surg, date: day, subject_id: rm }), 409, 'duplicate'); // the same class, from another department
+    assert.deepEqual(ok(await mira('GET', `registers?${q}`)).registers.map(r => r.id), [shared.id]);
+    const { syllabus, ...older } = { ...theory, date: day, version: 1, absent: [] };
+    assert.deepEqual(ok(await asha('PUT', `registers/${own.id}`, older)).register.syllabus, [fever]); // an older page keeps the topics
+    ok(await admin('DELETE', 'syllabus/list', { ids: [fever, cough] }));
+    assert.deepEqual(ok(await asha('GET', 'bootstrap')).syllabus.map(x => [x.title, x.active]), [['Fever', 0], ['Pain', 1], ['Design', 1]]);
   });
 
   await step('deleting', async () => {
@@ -150,12 +207,9 @@ try {
     const all = await ids(wrong);
     no(await asha('DELETE', `students/${wrong}`, { ids: all }), 403);
     no(await asha('DELETE', `batches/${wrong}`), 403);
-    const g = id();
-    ok(await asha('PUT', `groups/${g}`, { department_id: med, batch_id: wrong, name: 'G', members: all.slice(75, 80) }));
     const r = ok(await admin('DELETE', `students/${wrong}`, { ids: [...all.slice(77), roster[0]] })); // roster[0] is in another batch
     assert.deepEqual([r.deleted, r.archived], [77, 0]);
     assert.ok((await ids(b22)).includes(roster[0]));
-    assert.deepEqual(ok(await asha('GET', 'bootstrap')).groups.find(x => x.id === g).members, all.slice(75, 77));
 
     // A phone that was offline still lists deleted students: the rest of its register is kept.
     const late = ok(await asha('PUT', `registers/${id()}`, { ...theory, batch_id: wrong, roster: all.slice(70, 90), absent: [all[71], all[85]], remarks: { [all[85]]: 'x' } })).register;
@@ -168,12 +222,11 @@ try {
     assert.equal(ok(await admin('DELETE', `batches/${wrong}`)).deleted, false);
     assert.equal(ok(await admin('GET', 'bootstrap')).batches.find(b => b.id === wrong).active, 0);
 
-    const p = id(); const g2 = id(); const some = (await ids(b23)).slice(0, 3);
-    ok(await asha('PUT', `groups/${g2}`, { department_id: med, batch_id: b23, name: 'G2', members: some }));
-    ok(await asha('PUT', `postings/${p}`, { group_id: g2, from_date: today, to_date: today }));
+    const g2 = id();
+    ok(await admin('PUT', `rosters/${g2}`, { batch_id: b23, from_date: today, time: '09:00', groups: [{ id: id(), name: 'A', members: (await ids(b23)).slice(0, 3), days: { 1: med } }] }));
     assert.equal(ok(await admin('DELETE', `batches/${b23}`)).deleted, true);
     const after = ok(await admin('GET', 'bootstrap'));
-    assert.ok(!after.batches.some(b => b.id === b23) && !after.students.some(s => s.batch_id === b23) && !after.groups.some(x => x.id === g2) && !after.postings.some(x => x.id === p));
+    assert.ok(!after.batches.some(b => b.id === b23) && !after.students.some(s => s.batch_id === b23) && !after.rosters.some(x => x.id === g2));
   });
 
   await step('a removed teacher and a reset PIN sign that teacher out', async () => {

@@ -96,6 +96,24 @@ dialog form.card { border: 0; padding: 0; background: none; }
 .summary span { display: block; font-size: .8rem; color: var(--soft); }
 .low { background: var(--low); }
 
+h3 { font-size: .9rem; margin: 1rem 0 .3rem; color: var(--soft); }
+.topics { max-height: 50dvh; overflow-y: auto; margin: .6rem 0; }
+.topics .check { margin: .2rem 0; min-height: 44px; }
+.topics .check:not(.unit) { padding-left: 1.8rem; }
+.topics .unit { font-weight: 700; }
+.picked { background: var(--chip); border-radius: 8px; padding: .3rem .6rem; }
+.scroll { overflow-x: auto; }
+.roster { border-collapse: collapse; font-size: .85rem; }
+.roster th, .roster td { border: 1px solid var(--rule); padding: .4rem .5rem; text-align: left; white-space: nowrap; }
+.roster th span { display: block; font-weight: 400; color: var(--soft); }
+.roster th:first-child { position: sticky; left: 0; background: var(--paper); }
+.roster .mine { background: var(--chip); font-weight: 700; }
+.roster .today th { background: var(--accent); color: var(--on-accent); }
+.group-row { display: grid; grid-template-columns: 4.5rem 1fr auto; gap: .5rem; margin: .5rem 0; }
+fieldset { border: 1px solid var(--rule); border-radius: 10px; margin: .8rem 0; padding: .4rem .8rem .8rem; min-width: 0; }
+legend { font-weight: 700; padding: 0 .3rem; }
+.day-row { display: grid; grid-template-columns: 4.5rem 1fr; align-items: center; gap: .5rem; margin-top: .4rem; }
+
 #toast { position: fixed; left: 50%; bottom: 5.5rem; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 2rem); background: var(--ink); color: var(--paper); border-radius: 10px; padding: .7rem 1rem; visibility: hidden; z-index: 9; }
 #toast.show { visibility: visible; }
 

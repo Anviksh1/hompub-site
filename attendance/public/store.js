@@ -35,13 +35,15 @@ export async function api(method, path, body) {
   return data;
 }
 
+const complete = d => d && { rosters: [], subjects: [], syllabus: [], ...d };
+
 export const store = {
-  data: get('data'),
+  data: complete(get('data')), // a copy saved by an older version may lack the newer lists
   /** Registers from before the recent list, opened from the Registers screen. In memory only. */
   older: new Map(),
   get me() { return this.data?.me ?? null; },
 
-  setData(data) { this.data = data; set('data', data); },
+  setData(data) { this.data = complete(data); set('data', data); },
   async refresh() { this.setData(await api('GET', 'bootstrap')); },
   /** Forget the class lists. Unsent registers stay, for when the same teacher signs in again. */
   forget() { this.data = null; set('data', null); this.older.clear(); },

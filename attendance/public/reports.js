@@ -1,11 +1,11 @@
 // Turns registers into the Excel workbook and the printed (PDF) register.
 
-import { chunk, classTitle, isLow, markOf, sortStudents, shortDate, showDate, summarise } from './logic.js';
+import { chunk, classTitle, coverage, isLow, markOf, sortStudents, shortDate, showDate, summarise, takenBy } from './logic.js';
 import { columnName, workbook } from './xlsx.js';
 
 const KINDS = [['theory', 'Theory'], ['clinical', 'Clinical']];
 
-/** ctx: {department, batch, from, to, low, students, registers} */
+/** ctx: {department, batch, from, to, low, students, registers, syllabus} */
 export function excelRegister(ctx) {
   const summary = summarise(ctx.students, ctx.registers);
   const where = `${ctx.batch}, ${ctx.department}, ${showDate(ctx.from)} to ${showDate(ctx.to)}`;
@@ -48,17 +48,24 @@ export function excelRegister(ctx) {
   const rollOf = new Map(ctx.students.map(s => [s.id, s]));
   sheets.push({
     name: 'Classes',
-    widths: [13, 8, 24, 40, 24, 9, 9, 40, 50],
+    widths: [13, 8, 28, 40, 40, 30, 9, 9, 40, 50],
     freeze: { columns: 0, rows: 1 },
     rows: [
-      ['Date', 'Time', 'Class', 'Topic', 'Taken by', 'Present', 'Absent', 'Absent roll numbers', 'Remarks'].map(v => ({ v, s: 'head' })),
+      ['Date', 'Time', 'Class', 'Topic', 'Syllabus topics', 'Taken by', 'Present', 'Absent', 'Absent roll numbers', 'Remarks'].map(v => ({ v, s: 'head' })),
       ...ctx.registers.map(r => {
         const absent = sortStudents(r.absent.map(id => rollOf.get(id)).filter(Boolean));
-        return [showDate(r.date), r.time, classTitle(r), r.topic, r.teacher_name, r.roster.length - r.absent.length, r.absent.length,
+        return [showDate(r.date), r.time, classTitle(r), r.topic, (ctx.syllabus ?? []).filter(t => r.syllabus?.includes(t.id)).map(t => t.title).join('; '), takenBy(r), r.roster.length - r.absent.length, r.absent.length,
           absent.map(s => s.roll).join(', '), absent.filter(s => r.remarks[s.id]).map(s => `${s.roll}: ${r.remarks[s.id]}`).join('; ')];
       }),
     ],
   });
+  const topics = coverage(ctx.syllabus ?? [], ctx.registers);
+  if (topics.length) {
+    sheets.push({
+      name: 'Syllabus', widths: [30, 70, 12, 40], freeze: { columns: 0, rows: 1 },
+      rows: [['Unit', 'Topic', 'Covered', 'Dates'].map(v => ({ v, s: 'head' })), ...topics.map(t => [t.section, t.title, { v: t.dates.length ? 'Yes' : 'No', s: 'center' }, t.dates.map(showDate).join(', ')])],
+    });
+  }
   return workbook(sheets);
 }
 
