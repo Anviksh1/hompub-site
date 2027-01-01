@@ -1,7 +1,7 @@
 // The page: screens, navigation and forms. Text is only ever set as text (h()), never as HTML.
 
 import {
-  DAYS, chunk, classTime, classTitle, coverage, coveredLines, describeChange, hoursSummary, isLow, localDate, newId, ownerOf, parseStudents, parseTopics, postedOn, rangesOf, rosterDoubts, rosterFor, rosterFromSheets, rosterInstructions,
+  DAYS, chunk, classTime, classTitle, coverage, coveredLines, describeChange, hoursSummary, isLow, localDate, newId, ownerOf, parseStudents, parseTopics, postedOn, rangesOf, renumber, rosterDoubts, rosterFor, rosterFromSheets, rosterInstructions,
   ROSTER_COLUMNS, rosterOn, rotateFromMonday, SESSIONS, sessionProgress, shareText, showDate, sortStudents, summarise, syllabusFromSheets, takenBy, weekday,
 } from './logic.js';
 import { api, store } from './store.js';
@@ -997,17 +997,34 @@ function batchScreen(id) {
       render();
     }, field('Numbers, one per line, or a range', text, hint)));
   };
+  const renumberForm = () => {
+    const from = h('input', { required: true, placeholder: '01-09' });
+    const to = h('input', { required: true, placeholder: 'O1-O9', autocapitalize: 'characters' });
+    return h('details', {}, h('summary', {}, 'Change roll numbers'), form('Change numbers', async () => {
+      const rows = renumber(from.value, to.value, students);
+      const show = rows.map(r => { const s = byId(students, r.id); return `${s.roll} → ${r.roll}${s.name ? ` ${s.name}` : ''}`; });
+      const dlg = h('div', {}, h('p', {}, `Change ${people(rows.length)}? Their attendance and clinical batch stay with them.`), h('ul', {}, show.map(x => h('li', {}, x))));
+      if (!(await confirmBox(dlg, 'Change'))) return;
+      await api('PUT', `rolls/${id}`, { students: rows });
+      await store.refresh();
+      toast(`${rows.length} changed.`);
+      render();
+    }, field('Numbers now', from), field('New numbers', to, 'In the same order. For the odd batch use the letter O, not zero.')));
+  };
   const line = s => h('div', { class: `card item ${s.active ? '' : 'past'}` }, h('div', {}, h('strong', {}, s.roll), h('span', {}, s.name || 'No name yet')),
     h('div', { class: 'row' },
-      button('Name', () => {
+      button('Edit', () => {
+        const roll = h('input', { maxLength: 15, required: true, value: s.roll, autocapitalize: 'characters' });
         const input = h('input', { maxLength: 80, value: s.name });
-        const dlg = dialog(form('Save', async () => { await api('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, name: input.value }] }); await store.refresh(); dlg.close(); render(); }, field(`Name of ${s.roll}`, input)), button('Cancel', () => dlg.close()));
+        const dlg = dialog(form('Save', async () => { await api('PUT', `rolls/${id}`, { students: [{ id: s.id, roll: roll.value, name: input.value }] }); await store.refresh(); dlg.close(); render(); },
+          field('Roll number', roll, 'Attendance already taken stays with the student.'), field('Name', input)), button('Cancel', () => dlg.close()));
       }),
       button('Delete', () => removeStudents(id, [s.id]), 'danger'),
       !s.active && button('Restore', () => change('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, active: true }] }))));
   return page(batch.name, '#/batches',
     adder('Add regular students or names', 0, '1-77', 'To add names later, paste two columns from Excel: number, then name.'),
     adder('Add odd-batch students or names', 1, 'O1-O9', 'Start their numbers with a letter so they never clash with the regular ones.'),
+    students.length > 0 && renumberForm(),
     h('h2', {}, people(active(students).length)),
     active(students).length > 0 && link('Delete several at once', `#/pick/${id}`),
     active(students).map(line),

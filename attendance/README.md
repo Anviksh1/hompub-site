@@ -56,6 +56,10 @@ taken for it. Otherwise it moves to the archive, where it can be restored, its o
 marks stay, and archived batches can still be exported under Reports. Adding an
 archived roll number again restores it.
 
+A roll number can be changed (**Edit** beside a student, or **Change roll numbers**
+for several). The student keeps their attendance and clinical batch, and old registers
+show the new number.
+
 Every change to a register is kept with who made it, the time and what it said before.
 
 ## How counting works

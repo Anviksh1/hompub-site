@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classTime, coverage, describeChange, hoursSummary, isLow, markOf, parseStudents, parseTopics, postedOn, rosterFor, rosterFromSheets, rosterInstructions, rosterOn, rotateFromMonday, sessionProgress, shareText, sortSyllabus, summarise, syllabusFromSheets, weekday } from '../public/logic.js';
+import { classTime, coverage, describeChange, hoursSummary, isLow, markOf, parseStudents, parseTopics, postedOn, renumber, rosterFor, rosterFromSheets, rosterInstructions, rosterOn, rotateFromMonday, sessionProgress, shareText, sortSyllabus, summarise, syllabusFromSheets, weekday } from '../public/logic.js';
 
 const S = (id, roll, odd = 0, extra = {}) => ({ id, roll, odd, name: '', active: 1, batch_id: 'b', ...extra });
 const R = (kind, roster, absent, extra = {}) => ({ kind, roster, absent, remarks: {}, date: '2026-01-05', time: '10:00', topic: '', group_name: '', ...extra });
@@ -9,6 +9,10 @@ test('ranges, pasted names and mistakes in a student list', () => {
   assert.equal(parseStudents('1-77', 0).students.length, 77);
   assert.deepEqual(parseStudents('o1–O3', 1).students.map(s => s.roll), ['O1', 'O2', 'O3']);
   assert.deepEqual(parseStudents('1\tAsha Rao\n2, Ravi  K\n3', 0).students, [{ roll: '1', odd: 0, name: 'Asha Rao' }, { roll: '2', odd: 0, name: 'Ravi K' }, { roll: '3', odd: 0 }]);
+  assert.deepEqual(parseStudents('08-10', 1).students.map(s => s.roll), ['08', '09', '10']);
+  const list = ['1', '2', '01', '02'].map((roll, id) => ({ id, roll }));
+  assert.deepEqual(renumber('01-02', 'o1, O2', list), [{ id: 2, roll: 'O1' }, { id: 3, roll: 'O2' }]);
+  for (const [a, b, message] of [['01-02', 'O1-O3', /has 2 and the second has 3/], ['01-03', 'O1-O3', /03 is not/], ['01', 'O1 Asha', /only numbers/]]) assert.throws(() => renumber(a, b, list), message);
   assert.equal(parseStudents('1-3\n2', 0).errors.length, 1);
   assert.equal(parseStudents('9-3', 0).errors.length, 1);
   assert.equal(parseStudents('Asha', 0).errors.length, 1);
