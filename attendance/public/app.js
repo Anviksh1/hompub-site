@@ -716,7 +716,16 @@ function uploadRosterScreen() {
     { name: 'Instructions', text: true, widths: [110], rows: rosterInstructions(d).map((v, i) => [{ v, s: i ? 'text' : 'title' }]) },
   ]), 'roster blank.xlsx');
 
-  const show = ({ rosters, errors, unknown }) => {
+  const check = (sheets, chosen = {}) => show(rosterFromSheets(sheets, data(), chosen), sheets, chosen);
+  const show = ({ rosters, errors, unknown, unmatched }, sheets, chosen) => {
+    if (unmatched.length) { // ask which batch is meant before anything else
+      const picks = unmatched.map(name => [name, select([['', 'Choose'], ...active(data().batches).map(b => [b.id, b.name])], '')]);
+      picks.forEach(([, pick]) => { pick.required = true; });
+      out.replaceChildren(h('div', {}, h('h2', {}, 'Which batch is it?'), h('p', {}, 'The batch has another name in the app. Nothing is saved yet.'),
+        form('Continue', async () => check(sheets, { ...chosen, ...Object.fromEntries(picks.map(([name, pick]) => [name, pick.value])) }), picks.map(([name, pick]) => field(`"${name}" in the file is`, pick)))));
+      out.scrollIntoView({ block: 'start' });
+      return;
+    }
     if (!rosters.length) {
       out.replaceChildren(h('div', { class: 'card notice' }, h('h2', {}, 'Nothing is saved yet'),
         unknown.length ? h('p', {}, `These departments are not in the app: ${unknown.join(', ')}. Add them, or correct the name in the file, and upload it again. `, h('a', { href: '#/departments' }, 'Open departments')) : '',
@@ -751,7 +760,7 @@ function uploadRosterScreen() {
     h('p', {}, '3. Upload the filled file here and check it.'),
     form('Check the file', async () => {
       if (file.files[0].size > 5_000_000) throw new Error('That file is too big.');
-      show(rosterFromSheets(await readSheets(file.files[0]), data()));
+      check(await readSheets(file.files[0]));
     }, field('Filled Excel file', file)), out);
 }
 
