@@ -28,7 +28,9 @@ used for HomPub Quiz.
    a first PIN. They must choose their own at first sign-in.
 7. **Roster**: for each batch, enter the clinical batches (`71-77, O1-O9` is a valid
    list) and who goes where from Monday to Saturday. For a new roster, use
-   **Copy to a new roster** and give its start date.
+   **Copy to a new roster** and give its start date. Or use **Upload from Excel**: download the
+   blank file, have it filled (its second sheet says how), upload it and compare the
+   table with the printed roster before saving.
 8. **More → Syllabus topics** (optional): upload an Excel file. One sheet lists the
    points: Topic No, Topic, Point No, Point, Paper, Term. To count hours, a second
    sheet lists the sessions: Topic No, Topic, Type (LH, NLHT or NLHP), Session No,

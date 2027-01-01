@@ -79,6 +79,161 @@ export function rotateFromMonday(groups) {
   }));
 }
 
+/** Roll numbers of a group as they would be typed: "71-77, O1-O9". */
+export function rangesOf(students) {
+  const out = [];
+  for (const s of sortStudents(students)) {
+    const [, prefix, n] = /^(.*?)(\d+)$/.exec(s.roll) ?? [null, s.roll, ''];
+    const last = out.at(-1);
+    if (last && n && last.prefix === prefix && last.to === Number(n) - 1 && !/^0/.test(n)) last.to = Number(n);
+    else out.push({ prefix, text: s.roll, from: Number(n), to: Number(n) });
+  }
+  return out.map(r => (r.to > r.from ? `${r.text}-${r.prefix}${r.to}` : r.text)).join(', ');
+}
+
+/** What looks odd in a roster but may be meant. groups: [{name, members, days}] */
+export function rosterDoubts(groups, students, departments) {
+  const clash = DAYS.flatMap((name, i) => groups.filter((g, n) => g.days[i + 1] && groups.findIndex(x => x.days[i + 1] === g.days[i + 1]) < n)
+    .map(g => `${name}: two batches in ${departments.find(x => x.id === g.days[i + 1])?.name}`));
+  const taken = new Set(groups.flatMap(g => g.members));
+  const left = students.filter(s => !taken.has(s.id));
+  const empty = groups.reduce((n, g) => n + DAYS.filter((_, i) => !g.days[i + 1]).length, 0);
+  return [left.length && `${left.length} ${left.length > 1 ? 'students are' : 'student is'} in no clinical batch: ${rangesOf(left)}.`, empty && `${empty} ${empty > 1 ? 'boxes are' : 'box is'} blank.`, clash.length && `${clash.slice(0, 3).join('; ')}.`].filter(Boolean);
+}
+
+export const ROSTER_COLUMNS = ['Batch', 'Starts on', 'Time', 'Clinical batch', 'Roll numbers', ...DAYS];
+
+/** "28-12-2026", "2026-12-28", "28 December 2026" or Excel's day number → ISO date, or null. Day comes before month. */
+function dateFrom(text) {
+  if (/^\d{5}(\.\d+)?$/.test(text)) return new Date((Math.floor(Number(text)) - 25569) * 86_400_000).toISOString().slice(0, 10);
+  const t = text.replace(/(\d)(st|nd|rd|th)\b/i, '$1');
+  let [, y, m, d] = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t) ?? [];
+  if (!y) [, d, m, y] = /^(\d{1,2})[-/. ]+(\d{1,2}|[a-z]{3,9})[-/., ]+(\d{4})$/i.exec(t) ?? [];
+  if (!y) return null;
+  if (/[a-z]/i.test(m)) m = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m.slice(0, 3).toLowerCase()) + 1;
+  const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const real = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(real.getTime()) && real.toISOString().startsWith(iso) ? iso : null;
+}
+
+/** "11:00", "9.00 to 11.00", "2 pm" or Excel's part of a day → "HH:MM" of the start, or null. */
+function timeFrom(text) {
+  if (/^0?\.\d+$/.test(text)) { const n = Math.round(Number(text) * 1440); return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; }
+  const m = /^(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?\s*([ap]\.?m)?/i.exec(text);
+  if (!m || (!m[2] && !m[3] && !/^\d{1,2}$/.test(text))) return null;
+  const hour = m[3] ? (Number(m[1]) % 12) + (/^p/i.test(m[3]) ? 12 : 0) : Number(m[1]);
+  return hour < 24 && Number(m[2] ?? 0) < 60 ? `${String(hour).padStart(2, '0')}:${m[2] ?? '00'}` : null;
+}
+
+// Departments are spelt in many ways (Kaya Chikitsa, Kaumarabhritya, Shalya Tantra): compare their consonants.
+const bones = s => s.toLowerCase().replace(/[^bcdfgjklmnpqrstvwxyz]/g, '').replace(/(.)\1+/g, '$1');
+const wordsOf = s => s.split(/[^A-Za-z]+/).filter(w => w && !/^(tantra|evam|avum|and|dept|department|of|opd)$/i.test(w));
+function departmentFrom(text, departments) {
+  const exact = departments.filter(d => d.name.trim().toLowerCase() === text.toLowerCase());
+  const whole = departments.filter(d => bones(wordsOf(d.name).join('')) === bones(wordsOf(text).join('')));
+  const keys = new Set(wordsOf(text).map(bones).filter(b => b.length > 2));
+  const part = departments.filter(d => wordsOf(d.name).some(w => keys.has(bones(w))));
+  return [exact, whole, part].find(found => found.length === 1)?.[0] ?? null; // two that fit: do not guess
+}
+
+const batchKey = s => s.replace(/(\d{4})\s*[-–/]\s*(?:\d{2})?(\d{2})\b/, '$1-$2').replace(/^batch\s+/i, '').trim().toLowerCase();
+
+/**
+ * A roster workbook → {rosters, errors, unknown}. One row for each clinical batch, under ROSTER_COLUMNS.
+ * Blank Batch, Starts on and Time repeat the row above. Nothing is returned for saving while there are errors.
+ */
+export function rosterFromSheets(sheets, data) {
+  const errors = [];
+  const unknown = new Set();
+  const tidy = c => String(c).replace(/\s+/g, ' ').trim();
+  const key = c => tidy(c).toLowerCase();
+  const isHead = r => r.some(c => key(c) === 'clinical batch') && r.some(c => key(c) === 'roll numbers');
+  const sheet = sheets.find(rows => rows.some(isHead));
+  if (!sheet) return { rosters: [], errors: [`No roster was found. The sheet needs these headings: ${ROSTER_COLUMNS.join(', ')}.`], unknown: [] };
+  const top = sheet.findIndex(isHead);
+  const columns = ROSTER_COLUMNS.map(name => sheet[top].findIndex(c => key(c) === name.toLowerCase() || (DAYS.includes(name) && key(c) === name.slice(0, 3).toLowerCase())));
+  const absent = ROSTER_COLUMNS.filter((_, i) => columns[i] < 0);
+  if (absent.length) return { rosters: [], errors: [`These headings are missing: ${absent.join(', ')}.`], unknown: [] };
+  const departments = data.departments.filter(x => x.active);
+  const found = new Map();
+  let above = ['', '', ''];
+  sheet.slice(top + 1).forEach((cells, n) => {
+    const row = columns.map(c => tidy(cells[c] ?? ''));
+    if (!row.some(Boolean)) return;
+    above = above.map((v, i) => row[i] || v);
+    const [batchName, startText, timeText] = above;
+    const group = row[3].replace(/^(batch|group)\s+/i, '');
+    const at = `${batchName || `Row ${top + n + 2}`}, ${group || 'a row without a clinical batch'}`;
+    const wrong = message => errors.push(`${at}: ${message}`);
+    const batch = data.batches.find(b => b.active && batchKey(b.name) === batchKey(batchName));
+    if (!batch) { wrong(batchName ? `there is no batch called "${batchName}".` : 'the batch is missing.'); return; }
+    if (!group) { wrong('its name is missing.'); return; }
+    const from_date = dateFrom(startText);
+    const time = timeFrom(timeText);
+    if (!from_date) { wrong(`the start date "${startText}" is not clear. Write it like 28-12-2026.`); return; }
+    if (!time) { wrong(`the time "${timeText}" is not clear. Write it like 11:00.`); return; }
+    const id = `${batch.id} ${from_date}`;
+    if (!found.has(id)) {
+      const mine = data.rosters.filter(r => r.batch_id === batch.id).sort((a, b) => b.from_date.localeCompare(a.from_date));
+      const replaces = mine.find(r => r.from_date === from_date) ?? null;
+      // A clinical batch keeps its id from roster to roster, so it stays the same group in registers.
+      const ids = new Map([...mine].reverse().concat(replaces ?? []).flatMap(r => r.groups.map(g => [g.name.toLowerCase(), g.id])));
+      found.set(id, { id: replaces?.id ?? newId(), batch, from_date, time, replaces, ids, taken: new Map(), groups: [] });
+    }
+    const roster = found.get(id);
+    if (roster.time !== time) wrong(`its time differs from the other rows of ${batch.name}.`);
+    if (roster.groups.some(g => g.name.toLowerCase() === group.toLowerCase())) { wrong('it is there twice.'); return; }
+
+    const byRoll = new Map(data.students.filter(s => s.batch_id === batch.id && s.active).map(s => [s.roll, s.id]));
+    const members = [];
+    if (/^\d{5,}(\.\d+)?$/.test(row[4])) wrong('Excel turned the roll numbers into a date. Write them like "1 to 14".');
+    else if (!row[4]) wrong('the roll numbers are missing.');
+    else {
+      const text = row[4].replace(/\s*(?:\bto\b|[-–—])\s*/gi, '-').replace(/\b([A-Za-z]{1,3})[ .]+(?=\d)/g, '$1').replace(/\s*(?:[,;&]|\band\b)\s*/gi, '\n');
+      const { students, errors: bad } = parseStudents(text, 0);
+      bad.forEach(wrong);
+      const missing = [];
+      for (const { roll } of students) {
+        const s = byRoll.get(roll) ?? byRoll.get(roll.replace(/^OB/, 'O')); // the roster says OB 1, the list says O1
+        if (!s) missing.push(roll);
+        else if (roster.taken.has(s)) wrong(`${roll} is also in ${roster.taken.get(s)}.`);
+        else { roster.taken.set(s, group); members.push(s); }
+      }
+      if (missing.length) wrong(`${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''} ${missing.length > 1 ? 'are' : 'is'} not in the student list.`);
+    }
+    const days = {};
+    row.slice(5).forEach((cell, i) => {
+      if (!cell || /^[-–—]+$/.test(cell)) return;
+      const department = departmentFrom(cell, departments);
+      if (department) days[i + 1] = department.id;
+      else unknown.add(cell);
+    });
+    roster.groups.push({ id: roster.ids.get(group.toLowerCase()) ?? newId(), name: group, members, days });
+  });
+  if (!found.size && !errors.length) errors.push('The roster sheet has no rows.');
+  const rosters = errors.length || unknown.size ? [] : [...found.values()].map(({ ids, taken, ...r }) => ({
+    ...r, doubts: rosterDoubts(r.groups, data.students.filter(s => s.batch_id === r.batch.id && s.active), data.departments),
+  }));
+  return { rosters, errors, unknown: [...unknown] };
+}
+
+/** What an AI (or a colleague) needs to fill the roster sheet. Roll numbers only, never names. */
+export function rosterInstructions(data) {
+  const list = b => rangesOf(data.students.filter(s => s.batch_id === b.id && s.active));
+  return [
+    'How to fill the "Roster" sheet from a clinical posting timetable',
+    'Write one row for each clinical batch (A, B, C...) of each student batch. Keep the headings exactly as they are and return the file as .xlsx.',
+    'Batch: one of these, exactly: ' + data.batches.filter(b => b.active).map(b => `${b.name} (roll numbers ${list(b) || 'not added yet'})`).join('; '),
+    'Starts on: the first day of the roster, as day-month-year, for example 28-12-2026.',
+    'Time: when the clinical posting starts, in 24 hours, for example 11:00. Not the theory timetable.',
+    'Clinical batch: its name only, for example A.',
+    'Roll numbers: as printed, for example 1-16. Odd-batch students (OB 1-9) are written O1-O9, for example 71-77, O1-O9. Keep this column as text.',
+    'Monday to Saturday: the department that clinical batch attends that day, one of: ' + data.departments.filter(x => x.active).map(x => x.name).join(', '),
+    'Copy every box from the timetable. If a box cannot be read, leave it blank. Do not guess, and do not work it out from the pattern.',
+    'Do not copy the names of teachers or students.',
+  ];
+}
+
 // ---------------------------------------------------------------- syllabus
 
 const HEADINGS = {

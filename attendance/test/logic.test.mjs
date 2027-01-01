@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classTime, coverage, describeChange, hoursSummary, isLow, markOf, parseStudents, parseTopics, postedOn, rosterFor, rosterOn, rotateFromMonday, sessionProgress, shareText, sortSyllabus, summarise, syllabusFromSheets, weekday } from '../public/logic.js';
+import { classTime, coverage, describeChange, hoursSummary, isLow, markOf, parseStudents, parseTopics, postedOn, rosterFor, rosterFromSheets, rosterInstructions, rosterOn, rotateFromMonday, sessionProgress, shareText, sortSyllabus, summarise, syllabusFromSheets, weekday } from '../public/logic.js';
 
 const S = (id, roll, odd = 0, extra = {}) => ({ id, roll, odd, name: '', active: 1, batch_id: 'b', ...extra });
 const R = (kind, roster, absent, extra = {}) => ({ kind, roster, absent, remarks: {}, date: '2026-01-05', time: '10:00', topic: '', group_name: '', ...extra });
@@ -54,6 +54,38 @@ test('rotation from Monday: each batch takes the next one\'s department on the n
   const g = rotateFromMonday(['p', 'q', 'r'].map(d => ({ days: { 1: d } })));
   assert.deepEqual(Object.values(g[0].days), ['p', 'q', 'r', 'p', 'q', 'r']);
   assert.deepEqual(Object.values(g[2].days), ['r', 'p', 'q', 'r', 'p', 'q']);
+});
+
+test('a roster file: printed spellings are understood, and nothing is returned while something is unclear', () => {
+  const names = { s: 'Shalya Tantra', k: 'Shalakya', p: 'Prasuti Tantra & Stree Roga', c: 'Kayachikitsa' };
+  const student = (id, batch_id, roll) => ({ id, batch_id, roll, active: 1, name: 'Hidden' });
+  const data = {
+    batches: [{ id: 'b', name: '2022-23', active: 1 }], departments: Object.entries(names).map(([id, name]) => ({ id, name, active: 1 })),
+    students: [student(1, 'b', '1'), student(2, 'b', '2'), student(3, 'b', '3'), student(4, 'b', 'O1'), student(5, 'b', 'O2')],
+    rosters: [{ id: 'old', batch_id: 'b', from_date: '2026-12-01', time: '10:00', groups: [{ id: 'gA', name: 'A', members: [], days: {} }] }],
+  };
+  const head = ['Batch', 'Starts on', 'Time', 'Clinical batch', 'Roll numbers', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const read = (...rows) => rosterFromSheets([[['Instructions']], [['A title'], head, ...rows]], data);
+  const A = ['2022-2023', '46384', '0.458333333333333', 'Batch A', '1 – 2', 'Shalya', 'Shalakya Tantra', 'Streerog-Prasuti', 'Kaya Chikitsa', 'SHALYA', '-'];
+  const { rosters: [r], errors, unknown } = read(A, ['', '', '', 'B', '3, OB 1–2', 'Shalakya', 'Shalya', 'Kayachikitsa', 'Prasuti', 'Shalya', 'Shalakya']);
+  assert.deepEqual([errors, unknown], [[], []]);
+  assert.deepEqual([r.from_date, r.time, r.replaces, r.groups.map(g => g.members)], ['2026-12-28', '11:00', null, [[1, 2], [3, 4, 5]]]);
+  assert.deepEqual(r.groups[0].days, { 1: 's', 2: 'k', 3: 'p', 4: 'c', 5: 's' });
+  assert.equal(r.groups[0].id, 'gA'); // the same clinical batch as in the roster before
+  assert.deepEqual(r.doubts, ['1 box is blank.', 'Friday: two batches in Shalya Tantra.']);
+  const row = (i, v) => A.map((x, n) => (n === i ? v : x));
+  for (const [i, v, message] of [[0, '2021-22', /no batch called/], [1, '28/13/2026', /start date/], [2, 'morning', /time/], [4, '46036', /into a date/], [4, '1-9', /4, 5, 6, 7, 8 and 1 more are not in/]]) {
+    const bad = read(row(i, v));
+    assert.match(bad.errors.join(), message);
+    assert.equal(bad.rosters.length, 0);
+  }
+  assert.match(read(A, row(3, 'B')).errors.join(), /1 is also in A/);
+  assert.deepEqual(read(row(5, 'Dravyaguna')), { rosters: [], errors: [], unknown: ['Dravyaguna'] });
+  for (const [v, want] of [['28-12-2026', '2026-12-28'], ['1/2/2027', '2027-02-01'], ['28th December 2026', '2026-12-28'], ['2026-12-28', '2026-12-28']]) assert.equal(read(row(1, v)).rosters[0].from_date, want);
+  for (const [v, want] of [['9:00', '09:00'], ['11.00 to 13.00', '11:00'], ['2 pm', '14:00'], ['9', '09:00']]) assert.equal(read(row(2, v)).rosters[0].time, want);
+  assert.equal(read(row(1, '01-12-2026')).rosters[0].id, 'old');
+  assert.match(rosterFromSheets([[['Batch']]], data).errors[0], /No roster was found/);
+  assert.ok(!rosterInstructions(data).join().includes('Hidden'));
 });
 
 test('topics pasted from Excel, and which were taught', () => {

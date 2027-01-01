@@ -1,11 +1,12 @@
 // The page: screens, navigation and forms. Text is only ever set as text (h()), never as HTML.
 
 import {
-  DAYS, chunk, classTime, classTitle, coverage, coveredLines, describeChange, hoursSummary, isLow, localDate, newId, ownerOf, parseStudents, parseTopics, postedOn, rosterFor,
-  rosterOn, rotateFromMonday, SESSIONS, sessionProgress, shareText, showDate, sortStudents, summarise, syllabusFromSheets, takenBy, weekday,
+  DAYS, chunk, classTime, classTitle, coverage, coveredLines, describeChange, hoursSummary, isLow, localDate, newId, ownerOf, parseStudents, parseTopics, postedOn, rangesOf, rosterDoubts, rosterFor, rosterFromSheets, rosterInstructions,
+  ROSTER_COLUMNS, rosterOn, rotateFromMonday, SESSIONS, sessionProgress, shareText, showDate, sortStudents, summarise, syllabusFromSheets, takenBy, weekday,
 } from './logic.js';
 import { api, store } from './store.js';
 import { readSheets } from './xlsx-read.js';
+import { workbook } from './xlsx.js';
 import { excelRegister, printPages } from './reports.js';
 
 const app = document.getElementById('app');
@@ -674,17 +675,6 @@ function print(ctx) {
 
 // ----------------------------------------------------------------- roster
 
-/** Roll numbers of a group as they would be typed: "71-77, O1-O9". */
-function rangesOf(students) {
-  const out = [];
-  for (const s of sortStudents(students)) {
-    const [, prefix, n] = /^(.*?)(\d+)$/.exec(s.roll) ?? [null, s.roll, ''];
-    const last = out.at(-1);
-    if (last && n && last.prefix === prefix && last.to === Number(n) - 1 && !/^0/.test(n)) last.to = Number(n);
-    else out.push({ prefix, text: s.roll, from: Number(n), to: Number(n) });
-  }
-  return out.map(r => (r.to > r.from ? `${r.text}-${r.prefix}${r.to}` : r.text)).join(', ');
-}
 const membersOf = (batchId, g) => data().students.filter(s => s.batch_id === batchId && s.active && g.members.includes(s.id));
 
 function rosterTable(roster, mine, today) {
@@ -701,6 +691,7 @@ function rosterScreen() {
   const batches = active(d.batches);
   return page('Roster', null,
     !batches.length && h('p', {}, 'There are no batches yet.'),
+    store.me.admin && batches.length > 0 && link('Upload from Excel', '#/upload-roster'),
     batches.map(b => {
       const all = d.rosters.filter(r => r.batch_id === b.id).sort((x, y) => y.from_date.localeCompare(x.from_date));
       const current = rosterOn(d, b.id, today);
@@ -714,6 +705,54 @@ function rosterScreen() {
         !all.length && store.me.admin && link('Add a roster', `#/edit-roster/${b.id}`, 'primary'),
         old.length > 0 && h('details', {}, h('summary', {}, `Earlier rosters (${old.length})`), old.map(show))];
     }));
+}
+
+function uploadRosterScreen() {
+  const d = data();
+  const out = h('div');
+  const file = h('input', { type: 'file', required: true, accept: '.xlsx', onchange: () => out.replaceChildren() });
+  const blank = () => download(workbook([
+    { name: 'Roster', text: true, widths: [12, 14, 10, 15, 22, ...DAYS.map(() => 18)], freeze: { columns: 0, rows: 1 }, rows: [ROSTER_COLUMNS.map(v => ({ v, s: 'head' }))] },
+    { name: 'Instructions', text: true, widths: [110], rows: rosterInstructions(d).map((v, i) => [{ v, s: i ? 'text' : 'title' }]) },
+  ]), 'roster blank.xlsx');
+
+  const show = ({ rosters, errors, unknown }) => {
+    if (!rosters.length) {
+      out.replaceChildren(h('div', { class: 'card notice' }, h('h2', {}, 'Nothing is saved yet'),
+        unknown.length ? h('p', {}, `These departments are not in the app: ${unknown.join(', ')}. Add them, or correct the name in the file, and upload it again. `, h('a', { href: '#/departments' }, 'Open departments')) : '',
+        errors.slice(0, 12).map(e => h('p', {}, e)), errors.length > 12 && h('p', {}, `And ${errors.length - 12} more.`)));
+      return;
+    }
+    const risky = rosters.some(r => r.replaces || r.doubts.length);
+    const save = button(rosters.length > 1 ? `Save ${rosters.length} rosters` : 'Save roster', async () => {
+      if (risky && !(await confirmBox('Please read the notes above the tables. Save anyway?', 'Save anyway'))) return;
+      save.disabled = true;
+      try {
+        for (const r of rosters) await api('PUT', `rosters/${r.id}`, { batch_id: r.batch.id, from_date: r.from_date, time: r.time, groups: r.groups });
+        await store.refresh();
+        toast('Roster saved.');
+        go('#/roster');
+      } catch (e) {
+        save.disabled = false;
+        if (!signedOut(e)) toast(e.message);
+      }
+    }, 'primary');
+    out.replaceChildren(h('h2', {}, 'Compare with the printed roster'), h('p', {}, 'Nothing is saved until you press Save. The app cannot tell if two departments were swapped. Swipe a table sideways to see every clinical batch.'),
+      ...rosters.flatMap(r => [h('h2', {}, r.batch.name), h('p', {}, `From ${showDate(r.from_date)}, at ${r.time}`),
+        ...(r.replaces ? [h('p', { class: 'card notice' }, 'This replaces the roster that already starts on that date. Registers already taken are kept.')] : []),
+        ...r.doubts.map(x => h('p', { class: 'card notice' }, x)),
+        rosterTable({ batch_id: r.batch.id, groups: r.groups }, store.me.department_id, null)]), save);
+    out.scrollIntoView({ block: 'start' });
+  };
+
+  return page('Upload roster', '#/roster',
+    h('p', {}, '1. Download the blank Excel. Its second sheet tells an AI, or a colleague, how to fill it.'), button('Download blank Excel', blank),
+    h('p', {}, '2. Give it the file and the clinical posting page. Leave out pages with names of teachers.'),
+    h('p', {}, '3. Upload the filled file here and check it.'),
+    form('Check the file', async () => {
+      if (file.files[0].size > 5_000_000) throw new Error('That file is too big.');
+      show(rosterFromSheets(await readSheets(file.files[0]), data()));
+    }, field('Filled Excel file', file)), out);
 }
 
 function editRosterScreen(batchId, rosterId, copy) {
@@ -761,10 +800,7 @@ function editRosterScreen(batchId, rosterId, copy) {
       wanted.forEach(w => taken.set(w.roll, g.name));
       return { id: g.id, name: g.name, members: wanted.map(w => byRoll.get(w.roll)), days: g.days };
     });
-    const clash = DAYS.flatMap((name, i) => rows.filter((g, n) => g.days[i + 1] && rows.findIndex(x => x.days[i + 1] === g.days[i + 1]) < n).map(g => `${name}: two batches in ${nameOf(d.departments, g.days[i + 1])}`));
-    const left = students.filter(s => !taken.has(s.roll));
-    const empty = rows.reduce((n, g) => n + DAYS.filter((_, i) => !g.days[i + 1]).length, 0);
-    const doubts = [left.length && `${left.length} students are in no clinical batch: ${rangesOf(left)}.`, empty && `${empty} boxes are blank.`, clash.length && `${clash.slice(0, 3).join('; ')}.`].filter(Boolean);
+    const doubts = rosterDoubts(rows, students, d.departments);
     if (doubts.length && !(await confirmBox(`${doubts.join(' ')} Save anyway?`, 'Save anyway'))) return;
     await api('PUT', `rosters/${source && !copy ? source.id : newId()}`, { batch_id: batchId, from_date: from.value, time: time.value, groups: rows });
     await store.refresh();
@@ -1002,7 +1038,7 @@ function teachersScreen() {
 
 const SCREENS = {
   '': homeScreen, new: (kind, batch, group) => newClassScreen(kind === 'theory' && !store.me.deo ? 'theory' : 'clinical', batch, group), mark: markScreen, register: registerScreen,
-  registers: registersScreen, reports: reportsScreen, roster: rosterScreen, 'edit-roster': needAdmin(editRosterScreen), more: moreScreen, pin: () => changePinScreen(false),
+  registers: registersScreen, reports: reportsScreen, roster: rosterScreen, 'edit-roster': needAdmin(editRosterScreen), 'upload-roster': needAdmin(uploadRosterScreen), more: moreScreen, pin: () => changePinScreen(false),
   batches: needAdmin(batchesScreen), batch: needAdmin(batchScreen), pick: needAdmin(pickScreen), teachers: needAdmin(teachersScreen), departments: needAdmin(departmentsScreen), subjects: needAdmin(subjectsScreen), syllabus: needAdmin(syllabusScreen),
 };
 
