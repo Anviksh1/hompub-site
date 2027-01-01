@@ -216,6 +216,30 @@ try {
     no(await asha('PUT', `registers/${r1}`, { ...theory, version: 3 }), 409, 'deleted');
   });
 
+  await step('changing roll numbers keeps the student, and so the attendance', async () => {
+    const b = id();
+    ok(await admin('PUT', `batches/${b}`, { name: 'Renumber' }));
+    ok(await admin('PUT', `students/${b}`, { students: ['1', '01', '02', '03'].map(roll => ({ roll, odd: Number(roll !== '1'), name: `N${roll}` })) }));
+    const list = async () => ok(await admin('GET', 'bootstrap')).students.filter(s => s.batch_id === b).sort((x, y) => x.id - y.id);
+    const before = await list();
+    const [one, z1, z2, z3] = before.map(s => s.id);
+    const reg = ok(await asha('PUT', `registers/${id()}`, { ...theory, date: '2026-02-03', batch_id: b, roster: [one, z1, z2, z3], absent: [z2], remarks: { [z2]: 'ill' } })).register;
+    const send = (who, students) => who('PUT', `rolls/${b}`, { students });
+    no(await send(asha, [{ id: z1, roll: 'O1' }]), 403);
+    no(await send(admin, [{ id: z1, roll: '1' }]), 400);
+    no(await send(admin, [{ id: z1, roll: 'O1' }, { id: z2, roll: 'o1' }]), 400);
+    no(await send(admin, [{ id: z1, roll: 'O1' }, { id: z1, roll: 'O2' }]), 400);
+    no(await send(admin, [{ id: z1, roll: 'O1' }, { id: roster[0], roll: 'O2' }]), 400); // in another batch
+    no(await send(admin, [{ id: z1, roll: '~1' }]), 400);
+    assert.deepEqual(await list(), before); // a refusal changes nothing
+    ok(await send(admin, [{ id: z1, roll: 'o1' }, { id: z2, roll: 'O2' }, { id: z3, roll: 'O3', name: 'New' }]));
+    ok(await send(admin, [{ id: z1, roll: 'O2' }, { id: z2, roll: 'O1' }])); // swap
+    ok(await send(admin, [{ id: one, roll: '1' }])); // the same number again
+    assert.deepEqual((await list()).map(s => [s.id, s.roll, s.odd, s.name]), [[one, '1', 0, 'N1'], [z1, 'O2', 1, 'N01'], [z2, 'O1', 1, 'N02'], [z3, 'O3', 1, 'New']]);
+    const now = ok(await admin('GET', `registers?department=${med}&from=2026-02-03&to=2026-02-03`)).registers.find(r => r.id === reg.id);
+    assert.deepEqual([now.roster, now.absent, now.remarks], [reg.roster, reg.absent, reg.remarks]);
+  });
+
   await step('deleting students and batches: gone if unused, archived if attendance was taken', async () => {
     const wrong = id();
     ok(await admin('PUT', `batches/${wrong}`, { name: 'Wrong' }));

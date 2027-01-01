@@ -307,6 +307,7 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
     case 'DELETE syllabus': needAdmin(); return removeTopics(db, idList(body.ids));
 
     case 'PUT students': return saveStudents(db, admin, idText(id), body);
+    case 'PUT rolls': needAdmin(); return changeRolls(db, idText(id), body);
     case 'DELETE students': needAdmin(); return removeStudents(db, idText(id), idList(body.ids));
     case 'DELETE batches': needAdmin(); return removeBatch(db, idText(id));
     case 'GET batches': { // what deleting would do, so the page can say it before asking
@@ -398,14 +399,49 @@ async function bootstrap(db: D1Database, me: Teacher, now: number) {
 
 // --------------------------------------------------------------- students
 
+const rollText = (value: unknown) => {
+  const roll = text(value, 'A roll number', 15).toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9/.-]*$/.test(roll)) throw bad(`"${roll}" is not a valid roll number.`);
+  return roll;
+};
+
+/**
+ * Give students other roll numbers (and a name, if sent). Registers and rosters hold
+ * student ids, so attendance and postings follow the student.
+ */
+async function changeRolls(db: D1Database, batchId: string, body: Body) {
+  if (!Array.isArray(body.students) || !body.students.length || body.students.length > 500) throw bad('Send 1 to 500 students at a time.');
+  const rows = body.students.map((s: any) => ({ id: s?.id, roll: rollText(s?.roll), name: s?.name === undefined ? null : text(s.name, 'A name', 80, false) }));
+  const ids = new Set(idList(rows.map(r => r.id)));
+  if (ids.size !== rows.length) throw bad('A student appears twice.');
+  const rolls = new Map<string, number>();
+  for (const r of rows) {
+    if (rolls.has(r.roll)) throw bad(`Roll number ${r.roll} appears twice.`);
+    rolls.set(r.roll, r.id);
+  }
+  const { results } = await db.prepare('SELECT id, roll, active FROM students WHERE batch_id = ?').bind(batchId).all<{ id: number; roll: string; active: number }>();
+  if (results.filter(s => ids.has(s.id)).length !== rows.length) throw bad('A student is no longer in this batch. Open the page again.');
+  const clash = results.find(s => rolls.has(s.roll) && !ids.has(s.id));
+  if (clash) throw bad(`${clash.roll} already belongs to another student${clash.active ? '' : ' in the archive'}. Nothing was changed.`);
+  const list = JSON.stringify(rows);
+  // Numbers may swap, and each must be unique at every step: move them aside first ("~" is never in a roll number).
+  await db.batch([
+    db.prepare(`UPDATE students SET roll = '~' || id WHERE batch_id = ?1 AND id IN (SELECT j.value ->> 'id' FROM json_each(?2) j)`).bind(batchId, list),
+    db.prepare(`UPDATE students SET
+        name = COALESCE((SELECT j.value ->> 'name' FROM json_each(?2) j WHERE j.value ->> 'id' = students.id), name),
+        roll = (SELECT j.value ->> 'roll' FROM json_each(?2) j WHERE j.value ->> 'id' = students.id)
+      WHERE batch_id = ?1 AND id IN (SELECT j.value ->> 'id' FROM json_each(?2) j)`).bind(batchId, list),
+  ]);
+  return { ok: true };
+}
+
 /** Add students, or change name/active of the ones whose roll number already exists. */
 async function saveStudents(db: D1Database, admin: boolean, batchId: string, body: Body) {
   if (!admin) throw forbidden();
   if (!Array.isArray(body.students) || !body.students.length || body.students.length > 500) throw bad('Send 1 to 500 students at a time.');
   const seen = new Set<string>();
   const rows = body.students.map((s: any) => {
-    const roll = text(s?.roll, 'A roll number', 15).toUpperCase();
-    if (!/^[A-Z0-9][A-Z0-9/.-]*$/.test(roll)) throw bad(`"${roll}" is not a valid roll number.`);
+    const roll = rollText(s?.roll);
     if (seen.has(roll)) throw bad(`Roll number ${roll} appears twice.`);
     seen.add(roll);
     return { roll, odd: flag(s.odd), name: s.name === undefined ? null : text(s.name, 'A name', 80, false), active: s.active === undefined ? null : flag(s.active) };

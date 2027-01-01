@@ -42,7 +42,8 @@ export function parseStudents(text, odd) {
       const [, p1, a, p2, b] = range;
       const n = Number(b) - Number(a);
       if ((p2 && p2.toUpperCase() !== p1.toUpperCase()) || n < 0 || n > 499) { errors.push(`"${line}" is not a valid range.`); continue; }
-      for (let i = Number(a); i <= Number(b); i++) add(p1 + i);
+      const width = a.startsWith('0') ? a.length : 0; // 01-09 is 01, 02, …, not 1, 2, …
+      for (let i = Number(a); i <= Number(b); i++) add(p1 + String(i).padStart(width, '0'));
       continue;
     }
     const one = /^([A-Za-z0-9][A-Za-z0-9/.-]{0,14})(?:[\t,;\s]+(.*))?$/.exec(line);
@@ -51,6 +52,23 @@ export function parseStudents(text, odd) {
     add(one[1], name || undefined);
   }
   return { students: out, errors };
+}
+
+/** Pair numbers with their new ones, in order: ("01-09", "O1-O9") → [{id, roll}]. Throws if they do not fit. */
+export function renumber(from, to, students) {
+  const read = text => {
+    const { students: rows, errors } = parseStudents(text.replace(/[,;]/g, '\n'), 0);
+    if (errors.length) throw new Error(errors[0]);
+    if (rows.some(r => r.name)) throw new Error('Type only numbers here, with commas between them.');
+    return rows.map(r => r.roll);
+  };
+  const old = read(from);
+  const next = read(to);
+  if (old.length !== next.length) throw new Error(`The first box has ${old.length} and the second has ${next.length}. They must be equal.`);
+  const ids = new Map(students.map(s => [s.roll, s.id]));
+  const missing = old.filter(r => !ids.has(r));
+  if (missing.length) throw new Error(`${missing.slice(0, 5).join(', ')} ${missing.length > 1 ? 'are' : 'is'} not in the list.`);
+  return old.map((r, i) => ({ id: ids.get(r), roll: next[i] }));
 }
 
 // ----------------------------------------------------------------- rosters
@@ -198,6 +216,9 @@ export function rosterFromSheets(sheets, data, chosen = {}) {
     if (roster.groups.some(g => g.name.toLowerCase() === group.toLowerCase())) { wrong('it is there twice.'); return; }
 
     const byRoll = new Map(data.students.filter(s => s.batch_id === batch.id && s.active).map(s => [s.roll, s.id]));
+    // The printed roster may say 01 or OB 1 where the list says 1 or O1.
+    const zeros = [...byRoll.keys()].some(r => /^0\d/.test(r));
+    const idOf = roll => byRoll.get(roll) ?? byRoll.get(roll.replace(/^OB/, 'O')) ?? (zeros ? undefined : byRoll.get(roll.replace(/^0+(?=\d)/, '')));
     const members = [];
     if (/^\d{5,}(\.\d+)?$/.test(row[4])) wrong('Excel turned the roll numbers into a date. Write them like "1 to 14".');
     else if (!row[4]) wrong('the roll numbers are missing.');
@@ -207,7 +228,7 @@ export function rosterFromSheets(sheets, data, chosen = {}) {
       bad.forEach(wrong);
       const missing = [];
       for (const { roll } of students) {
-        const s = byRoll.get(roll) ?? byRoll.get(roll.replace(/^OB/, 'O')); // the roster says OB 1, the list says O1
+        const s = idOf(roll);
         if (!s) missing.push(roll);
         else if (roster.taken.has(s)) wrong(`${roll} is also in ${roster.taken.get(s)}.`);
         else { roster.taken.set(s, group); members.push(s); }
@@ -240,7 +261,7 @@ export function rosterInstructions(data) {
     'Starts on: the first day of the roster, as day-month-year, for example 28-12-2026.',
     'Time: when the clinical posting starts, in 24 hours, for example 11:00. Not the theory timetable.',
     'Clinical batch: its name only, for example A.',
-    'Roll numbers: as printed, for example 1-16. Odd-batch students (OB 1-9) are written O1-O9, for example 71-77, O1-O9. Keep this column as text.',
+    'Roll numbers: as printed, for example 1-16. Write odd-batch students as in the list above, for example 71-77, O1-O9. Keep this column as text.',
     'Monday to Saturday: the department that clinical batch attends that day, one of: ' + data.departments.filter(x => x.active).map(x => x.name).join(', '),
     'Copy every box from the timetable. If a box cannot be read, leave it blank. Do not guess, and do not work it out from the pattern.',
     'Do not copy the names of teachers or students.',
