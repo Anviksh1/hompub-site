@@ -899,7 +899,7 @@ function batchScreen(id) {
       !s.active && button('Restore', () => change('PUT', `students/${id}`, { students: [{ roll: s.roll, odd: s.odd, active: true }] }))));
   return page(batch.name, '#/batches',
     adder('Add regular students or names', 0, '1-77', 'To add names later, paste two columns from Excel: number, then name.'),
-    adder('Add odd-batch students or names', 1, 'O1-O8', 'Start their numbers with a letter so they never clash with the regular ones.'),
+    adder('Add odd-batch students or names', 1, 'O1-O9', 'Start their numbers with a letter so they never clash with the regular ones.'),
     h('h2', {}, people(active(students).length)),
     active(students).length > 0 && link('Delete several at once', `#/pick/${id}`),
     active(students).map(line),

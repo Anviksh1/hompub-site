@@ -23,7 +23,7 @@ used for HomPub Quiz.
 4. Open the address. Enter the setup code, your name, department and PIN. You are
    the admin.
 5. **More → Batches and students**: add `2022-23`, type `1-77` for the regular
-   students and `O1-O8` for the odd batch; then `2023-24` with `1-96`.
+   students and `O1-O9` for the odd batch; then `2023-24` with `1-96`.
 6. **More → Departments** and **More → Teachers and operators**: add your colleagues, each with
    a first PIN. They must choose their own at first sign-in.
 7. **Roster**: for each batch, enter the clinical batches (`71-77, O1-O9` is a valid

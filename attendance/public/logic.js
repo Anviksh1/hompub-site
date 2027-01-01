@@ -21,7 +21,7 @@ export function sortStudents(list) {
 }
 
 /**
- * Lines typed or pasted by the admin. Each line is a range ("1-77", "O1-O8"), or a
+ * Lines typed or pasted by the admin. Each line is a range ("1-77", "O1-O9"), or a
  * roll number with an optional name, separated by a tab, comma or space.
  */
 export function parseStudents(text, odd) {
