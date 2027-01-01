@@ -23,37 +23,47 @@ used for HomPub Quiz.
 4. Open the address. Enter the setup code, your name, department and PIN. You are
    the admin.
 5. **More → Batches and students**: add `2022-23`, type `1-77` for the regular
-   students and `O1-O8` for the odd batch; then `2023-24` with `1-96`.
-6. **More → Departments** and **More → Teachers**: add your colleagues, each with
+   students and `O1-O9` for the odd batch; then `2023-24` with `1-96`.
+6. **More → Departments** and **More → Teachers and operators**: add your colleagues, each with
    a first PIN. They must choose their own at first sign-in.
-7. Each department adds its own groups and dates under **Postings**.
-8. On each phone, open the address and choose **Add to Home Screen**.
+7. **Roster**: for each batch, enter the clinical batches (`71-77, O1-O9` is a valid
+   list) and who goes where from Monday to Saturday. For a new roster, use
+   **Copy to a new roster** and give its start date.
+8. **More → Syllabus topics** (optional): upload an Excel file with the headings
+   Topic and Point; Topic No, Point No, Paper and Term are used if present.
+   **More → Shared subjects** (optional): theory subjects that several departments
+   teach, such as Research Methodology.
+9. On each phone, open the address and choose **Add to Home Screen**.
 
 ## Who can do what
 
-| | Teacher | Admin |
-|---|---|---|
-| See registers and reports | own department | all |
-| Take attendance | own department | all |
-| Change or delete a register | only their own | all |
-| Groups and postings | own department | all |
-| Batches, students, teachers, departments, low-attendance % | no | yes |
+| | Operator | Teacher | Admin |
+|---|---|---|---|
+| See registers and reports | own department | own department and shared subjects | all |
+| Take attendance | clinical, in the name of a teacher of their department | own department | all |
+| Change a register | their own entries, for 24 hours | their own, and those entered for them | all |
+| Delete a register | no | the same | all |
+| See the roster | yes | yes | yes |
+| Change rosters, syllabus, batches, students, accounts, departments, low-attendance % | no | no | yes |
 
 Deleting a student or batch removes it for good only if no attendance was ever
 taken for it. Otherwise it moves to the archive, where it can be restored, its old
 marks stay, and archived batches can still be exported under Reports. Adding an
 archived roll number again restores it.
 
-Every change to a register is kept with the teacher, the time and what it said before.
+Every change to a register is kept with who made it, the time and what it said before.
 
 ## How counting works
 
 - Only Present and Absent exist. Leave is Absent, with an optional remark.
-- A register remembers who was on the list that day, so changing a group or
+- A register remembers who was on the list that day, so changing the roster or
   removing a student never alters an old percentage.
 - A student is counted only for classes they were listed for: a clinical class of
   Group A does not count against Group B.
-- Percentages are per department, with theory and clinical separate.
+- Percentages are per department, with theory and clinical separate. Theory of a
+  shared subject is counted under that subject, across departments.
+- Two theory classes of a subject for one batch on one day are treated as the same
+  class only if they start less than an hour apart.
 
 ## Without internet
 

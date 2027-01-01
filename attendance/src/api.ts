@@ -1,7 +1,9 @@
 // The whole API. Every permission is decided here, never in the page:
-//   teacher  reads and writes registers, groups and postings of their own department;
-//            changes or deletes only registers they took themselves
-//   admin    everything, plus departments, batches, students, teachers and settings
+//   teacher   reads registers of their own department and of shared subjects;
+//             takes them for their department, and changes or deletes only their own
+//   operator  (deo) enters clinical registers in the name of a teacher of their department,
+//             and can correct those for 24 hours; deletes nothing
+//   admin     everything, plus rosters, lists, syllabus, accounts and settings
 
 import {
   SESSION, SESSION_COOKIE, SETUP_CODE_MIN,
@@ -31,7 +33,7 @@ export class ApiError extends Error {
 }
 
 interface Teacher {
-  id: string; name: string; department_id: string; admin: number; active: number;
+  id: string; name: string; department_id: string; admin: number; deo: number; active: number;
   pin_salt: string; pin_hash: string; pin_version: number; must_change_pin: number;
 }
 
@@ -39,6 +41,7 @@ interface RegisterRow {
   id: string; department_id: string; batch_id: string; kind: 'theory' | 'clinical';
   group_id: string | null; group_name: string; date: string; time: string; topic: string;
   teacher_id: string; teacher_name: string; roster: string; absent: string; remarks: string;
+  entered_by: string | null; entered_name: string | null; subject_id: string | null; subject_name: string; syllabus: string;
   version: number; created_at: number; updated_at: number; deleted_at: number | null;
 }
 
@@ -75,6 +78,12 @@ function dateText(v: unknown, what: string): string {
     if (!Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v) return v;
   }
   throw bad(`${what} is not a valid date.`);
+}
+
+function timeText(v: unknown): string {
+  const time = text(v, 'The time', 5);
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw bad('The time is not valid.');
+  return time;
 }
 
 function idList(v: unknown): number[] {
@@ -250,12 +259,14 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
           JOIN teachers t ON t.id = c.teacher_id WHERE c.register_id = ? ORDER BY c.id`).bind(id).all<{ before: string }>();
         return { changes: results.map(c => ({ ...c, before: JSON.parse(c.before) })) };
       }
-      const department = idText(url.searchParams.get('department'));
-      needDepartment(department);
+      const subject = url.searchParams.get('subject'); // a shared subject: every department's classes of it
+      const department = subject ? null : idText(url.searchParams.get('department'));
+      if (department) needDepartment(department);
+      else if (me.deo) throw forbidden('Operators see only their own department.');
       const batch = url.searchParams.get('batch');
-      const { results } = await db.prepare(`${SELECT_REGISTER} WHERE r.deleted_at IS NULL AND r.department_id = ?1
+      const { results } = await db.prepare(`${SELECT_REGISTER} WHERE r.deleted_at IS NULL AND (r.department_id = ?1 OR r.subject_id = ?5)
         AND (?2 IS NULL OR r.batch_id = ?2) AND r.date BETWEEN ?3 AND ?4 ORDER BY r.date, r.time`)
-        .bind(department, batch, dateText(url.searchParams.get('from'), 'From'), dateText(url.searchParams.get('to'), 'To')).all<RegisterRow>();
+        .bind(department, batch, dateText(url.searchParams.get('from'), 'From'), dateText(url.searchParams.get('to'), 'To'), subject).all<RegisterRow>();
       return { registers: results.map(publicRegister) };
     }
     case 'PUT registers': return saveRegister(db, me, idText(id), body, now);
@@ -263,7 +274,8 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
       const r = await getRegister(db, idText(id));
       if (!r) throw notFound();
       if (r.deleted_at) return { ok: true };
-      needOwnRegister(me, r);
+      if (me.deo) throw forbidden(`Only ${r.teacher_name} or an admin can delete this register.`);
+      needOwnRegister(me, r, now);
       if (!(await changeRegister(db, me, r, Number(body.version), now, 'delete',
         db.prepare('UPDATE registers SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ?').bind(now, now, r.id, Number(body.version))))) {
         throw conflict(await getRegister(db, r.id));
@@ -271,52 +283,28 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
       return { ok: true };
     }
 
-    case 'PUT groups': {
-      const existing = await db.prepare('SELECT department_id, batch_id FROM clinical_groups WHERE id = ?').bind(idText(id)).first<{ department_id: string; batch_id: string }>();
-      const department = existing?.department_id ?? idText(body.department_id);
-      const batch = existing?.batch_id ?? idText(body.batch_id);
-      needDepartment(department);
-      const members = await knownStudents(db, batch, idList(body.members));
-      await needRow(db, 'departments', department);
-      await db.prepare(`INSERT INTO clinical_groups (id, department_id, batch_id, name, members, active) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (id) DO UPDATE SET name = excluded.name, members = excluded.members, active = excluded.active`)
-        .bind(id, department, batch, text(body.name, 'The group name', 40), JSON.stringify(members), flag(body.active ?? true)).run();
-      return { ok: true };
-    }
-    case 'PUT postings':
-    case 'DELETE postings': {
-      const departmentOf = (groupId: string) => db.prepare('SELECT department_id FROM clinical_groups WHERE id = ?').bind(groupId).first<string>('department_id');
-      const old = await db.prepare('SELECT group_id FROM postings WHERE id = ?').bind(idText(id)).first<string>('group_id');
-      if (old) needDepartment((await departmentOf(old))!);
-      if (method === 'DELETE') {
-        await db.prepare('DELETE FROM postings WHERE id = ?').bind(id).run();
-        return { ok: true };
-      }
-      const groupId = idText(body.group_id);
-      const department = await departmentOf(groupId);
-      if (!department) throw notFound();
-      needDepartment(department);
-      const from = dateText(body.from_date, 'The first day');
-      const to = dateText(body.to_date, 'The last day');
-      if (to < from) throw bad('The last day is before the first day.');
-      await db.prepare(`INSERT INTO postings (id, group_id, from_date, to_date) VALUES (?, ?, ?, ?)
-        ON CONFLICT (id) DO UPDATE SET group_id = excluded.group_id, from_date = excluded.from_date, to_date = excluded.to_date`).bind(id, groupId, from, to).run();
-      return { ok: true };
-    }
-
     // ---- admin only
 
     case 'PUT departments':
+    case 'PUT subjects':
     case 'PUT batches':
       needAdmin();
       if (resource === 'departments' && !flag(body.active ?? true)
         && await db.prepare('SELECT 1 FROM teachers WHERE department_id = ? AND active = 1 LIMIT 1').bind(idText(id)).first()) {
         throw bad('Teachers still belong to that department. Move or remove them first.');
       }
-      await db.prepare(`INSERT INTO ${resource === 'batches' ? 'batches' : 'departments'} (id, name, active) VALUES (?, ?, ?)
+      await db.prepare(`INSERT INTO ${({ batches: 'batches', subjects: 'subjects', departments: 'departments' })[resource]} (id, name, active) VALUES (?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET name = excluded.name, active = excluded.active`)
         .bind(idText(id), text(body.name, 'The name', 80), flag(body.active ?? true)).run();
       return { ok: true };
+
+    case 'PUT rosters': needAdmin(); return saveRoster(db, idText(id), body);
+    case 'DELETE rosters':
+      needAdmin();
+      await db.prepare('DELETE FROM rosters WHERE id = ?').bind(idText(id)).run();
+      return { ok: true };
+    case 'PUT syllabus': needAdmin(); return addTopics(db, body);
+    case 'DELETE syllabus': needAdmin(); return removeTopics(db, idList(body.ids));
 
     case 'PUT students': return saveStudents(db, admin, idText(id), body);
     case 'DELETE students': needAdmin(); return removeStudents(db, idText(id), idList(body.ids));
@@ -335,6 +323,8 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
       const name = text(body.name, 'The name', 80);
       const department = idText(body.department_id);
       const active = flag(body.active ?? true);
+      const deo = flag(body.deo);
+      if (deo && body.admin) throw bad('An account is either an admin or a data entry operator, not both.');
       await needRow(db, 'departments', department);
       if (id === me.id && (!active || !body.admin)) throw bad('You cannot remove yourself or your own admin rights.');
       const clash = await db.prepare('SELECT 1 FROM teachers WHERE name_key = ? AND id <> ?').bind(nameKey(name), idText(id)).first();
@@ -348,11 +338,11 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
         pin = await hashPin(secret, body.pin as string);
       }
       if (!exists) {
-        changes.push(db.prepare('INSERT INTO teachers (id, name, name_key, department_id, admin, active, pin_salt, pin_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .bind(id, name, nameKey(name), department, flag(body.admin), active, pin!.salt, pin!.hash));
+        changes.push(db.prepare('INSERT INTO teachers (id, name, name_key, department_id, admin, deo, active, pin_salt, pin_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(id, name, nameKey(name), department, flag(body.admin), deo, active, pin!.salt, pin!.hash));
       } else {
-        changes.push(db.prepare('UPDATE teachers SET name = ?, name_key = ?, department_id = ?, admin = ?, active = ? WHERE id = ?')
-          .bind(name, nameKey(name), department, flag(body.admin), active, id));
+        changes.push(db.prepare('UPDATE teachers SET name = ?, name_key = ?, department_id = ?, admin = ?, deo = ?, active = ? WHERE id = ?')
+          .bind(name, nameKey(name), department, flag(body.admin), deo, active, id));
         if (pin) {
           if (id === me.id) throw bad('Change your own PIN with "Change my PIN".');
           changes.push(db.prepare('UPDATE teachers SET pin_salt = ?, pin_hash = ?, pin_version = pin_version + 1, must_change_pin = 1 WHERE id = ?').bind(pin.salt, pin.hash, id));
@@ -378,25 +368,29 @@ export async function handleApi(request: Request, env: Env, headers: Headers): P
 async function bootstrap(db: D1Database, me: Teacher, now: number) {
   const since = new Date(now - RECENT_DAYS * DAY).toISOString().slice(0, 10);
   const scope = me.admin ? null : me.department_id; // null = every department
-  const [settings, departments, batches, students, groups, postings, teachers, registers] = await db.batch<any>([
+  const [settings, departments, batches, students, rosters, subjects, syllabus, teachers, registers] = await db.batch<any>([
     db.prepare('SELECT key, value FROM settings'),
     db.prepare('SELECT id, name, active FROM departments ORDER BY name'),
     db.prepare('SELECT id, name, active FROM batches ORDER BY name'),
     db.prepare('SELECT id, batch_id, roll, odd, name, active FROM students'),
-    db.prepare('SELECT * FROM clinical_groups WHERE ?1 IS NULL OR department_id = ?1 ORDER BY name').bind(scope),
-    db.prepare(`SELECT p.* FROM postings p JOIN clinical_groups g ON g.id = p.group_id
-      WHERE ?1 IS NULL OR g.department_id = ?1 ORDER BY p.from_date DESC`).bind(scope),
-    db.prepare('SELECT id, name, department_id, admin, active, must_change_pin FROM teachers WHERE ?1 IS NULL OR id = ?2 ORDER BY name').bind(scope, me.id),
+    db.prepare('SELECT * FROM rosters ORDER BY from_date DESC'),
+    db.prepare('SELECT id, name, active FROM subjects ORDER BY name'),
+    db.prepare("SELECT id, owner, section, title, active FROM syllabus_topics WHERE ?1 IS NULL OR owner = 'd:' || ?1 OR owner LIKE 's:%' ORDER BY id").bind(scope),
+    // An operator needs the department's teachers, to say whose class it was.
+    db.prepare(`SELECT id, name, department_id, admin, deo, active, must_change_pin FROM teachers
+      WHERE ?1 IS NULL OR id = ?2 OR (?3 = 1 AND department_id = ?1 AND active = 1 AND deo = 0) ORDER BY name`).bind(scope, me.id, me.deo),
     db.prepare(`${SELECT_REGISTER} WHERE r.deleted_at IS NULL AND r.date >= ?1 AND (?2 IS NULL OR r.department_id = ?2) ORDER BY r.date, r.time`).bind(since, scope),
   ]);
   return {
-    me: { id: me.id, name: me.name, department_id: me.department_id, admin: me.admin === 1 },
+    me: { id: me.id, name: me.name, department_id: me.department_id, admin: me.admin === 1, deo: me.deo === 1 },
     low_percent: Number(settings.results.find((s: any) => s.key === 'low_percent')?.value ?? 75),
     departments: departments.results,
     batches: batches.results,
     students: students.results,
-    groups: groups.results.map((g: any) => ({ ...g, members: JSON.parse(g.members) })),
-    postings: postings.results,
+    rosters: rosters.results.map((x: any) => ({ ...x, groups: JSON.parse(x.groups) })),
+    subjects: subjects.results,
+    syllabus: syllabus.results,
+    groups: [], postings: [], // for pages opened before rosters existed
     teachers: teachers.results,
     registers: registers.results.map(publicRegister),
   };
@@ -436,23 +430,22 @@ async function removeStudents(db: D1Database, batchId: string, ids: number[]) {
   const [archived, deleted] = await db.batch([
     db.prepare(`UPDATE students SET active = 0 WHERE batch_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND id IN (${USED_STUDENTS})`).bind(batchId, list),
     db.prepare(`DELETE FROM students WHERE batch_id = ?1 AND id IN (SELECT value FROM json_each(?2)) AND id NOT IN (${USED_STUDENTS})`).bind(batchId, list),
-    db.prepare(`UPDATE clinical_groups SET members = (SELECT json_group_array(j.value) FROM json_each(clinical_groups.members) j WHERE j.value IN (SELECT id FROM students))
-      WHERE batch_id = ?1`).bind(batchId),
   ]);
   return { archived: archived.meta.changes, deleted: deleted.meta.changes };
 }
 
-/** A batch with registers is archived; one without is deleted with its students, groups and postings. */
+/** A batch with registers is archived; one without is deleted with its students and rosters. */
 async function removeBatch(db: D1Database, batchId: string) {
   const unused = 'NOT EXISTS (SELECT 1 FROM registers WHERE batch_id = ?1)';
   const results = await db.batch([
     db.prepare(`DELETE FROM postings WHERE group_id IN (SELECT id FROM clinical_groups WHERE batch_id = ?1) AND ${unused}`).bind(batchId),
     db.prepare(`DELETE FROM clinical_groups WHERE batch_id = ?1 AND ${unused}`).bind(batchId),
+    db.prepare(`DELETE FROM rosters WHERE batch_id = ?1 AND ${unused}`).bind(batchId),
     db.prepare(`DELETE FROM students WHERE batch_id = ?1 AND ${unused}`).bind(batchId),
     db.prepare(`DELETE FROM batches WHERE id = ?1 AND ${unused}`).bind(batchId),
     db.prepare('UPDATE batches SET active = 0 WHERE id = ?1').bind(batchId),
   ]);
-  return { deleted: results[3].meta.changes > 0 };
+  return { deleted: results[4].meta.changes > 0 };
 }
 
 async function needRow(db: D1Database, table: 'departments' | 'batches', id: string): Promise<void> {
@@ -472,21 +465,99 @@ async function knownStudents(db: D1Database, batchId: string, ids: number[]): Pr
   return results.map(s => s.id);
 }
 
+// ------------------------------------------------------ rosters, syllabus
+
+async function saveRoster(db: D1Database, id: string, body: Body) {
+  const batch = idText(body.batch_id);
+  await needRow(db, 'batches', batch);
+  const from = dateText(body.from_date, 'The start date');
+  const time = timeText(body.time);
+  if (!Array.isArray(body.groups) || !body.groups.length || body.groups.length > 20) throw bad('A roster needs 1 to 20 groups.');
+  const seen = new Set<number>();
+  const names = new Set<string>();
+  const used = new Set<string>();
+  const groups = body.groups.map((g: any) => {
+    const name = text(g?.name, 'The group name', 40);
+    if (names.has(name.toLowerCase())) throw bad(`Two groups are called ${name}.`);
+    names.add(name.toLowerCase());
+    const members = idList(g.members);
+    for (const s of members) {
+      if (seen.has(s)) throw bad(`A student is in two groups. Check group ${name}.`);
+      seen.add(s);
+    }
+    const days: Record<string, string> = {};
+    for (const day of ['1', '2', '3', '4', '5', '6']) {
+      if (g.days?.[day]) { days[day] = idText(g.days[day]); used.add(days[day]); }
+    }
+    return { id: idText(g.id), name, members, days };
+  });
+  const known = new Set(await knownStudents(db, batch, [...seen]));
+  const departments = await db.prepare('SELECT COUNT(*) AS n FROM departments WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...used])).first<number>('n');
+  if (departments !== used.size) throw bad('The roster has a department that does not exist.');
+  const old = await db.prepare('SELECT batch_id FROM rosters WHERE id = ?').bind(id).first<string>('batch_id');
+  if (old && old !== batch) throw bad('That roster belongs to another batch.');
+  if (await db.prepare('SELECT 1 FROM rosters WHERE batch_id = ? AND from_date = ? AND id <> ?').bind(batch, from, id).first()) {
+    throw bad('This batch already has a roster that starts on that date. Edit that one, or choose another date.');
+  }
+  await db.prepare(`INSERT INTO rosters (id, batch_id, from_date, time, groups) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET from_date = excluded.from_date, time = excluded.time, groups = excluded.groups`)
+    .bind(id, batch, from, time, JSON.stringify(groups.map(g => ({ ...g, members: g.members.filter(s => known.has(s)) })))).run();
+  return { ok: true };
+}
+
+/** Add topics to a subject's list. One already there is left alone, or brought back if it was removed. */
+async function addTopics(db: D1Database, body: Body) {
+  const owner = typeof body.owner === 'string' && /^[ds]:/.test(body.owner) ? body.owner : '';
+  if (!owner || !(await db.prepare(`SELECT 1 FROM ${owner[0] === 'd' ? 'departments' : 'subjects'} WHERE id = ?`).bind(idText(owner.slice(2))).first())) throw bad('That subject does not exist.');
+  if (!Array.isArray(body.topics) || !body.topics.length || body.topics.length > 1000) throw bad('Send 1 to 1000 topics at a time.');
+  const rows = body.topics.map((t: any) => ({ section: text(t?.section, 'A unit name', 400, false), title: text(t?.title, 'A topic', 600) }));
+  await db.prepare(`INSERT INTO syllabus_topics (owner, section, title)
+    SELECT ?1, j.value ->> 'section', j.value ->> 'title' FROM json_each(?2) j WHERE true ORDER BY j.key
+    ON CONFLICT (owner, section, title) DO UPDATE SET active = 1`).bind(owner, JSON.stringify(rows)).run();
+  return { ok: true };
+}
+
+/** Topics already taught are only hidden, so old registers can still name them. */
+async function removeTopics(db: D1Database, ids: number[]) {
+  const list = JSON.stringify(ids);
+  const taught = 'SELECT j.value FROM registers r, json_each(r.syllabus) j';
+  await db.batch([
+    db.prepare(`UPDATE syllabus_topics SET active = 0 WHERE id IN (SELECT value FROM json_each(?1)) AND id IN (${taught})`).bind(list),
+    db.prepare(`DELETE FROM syllabus_topics WHERE id IN (SELECT value FROM json_each(?1)) AND id NOT IN (${taught})`).bind(list),
+  ]);
+  return { ok: true };
+}
+
+/** The topic ids that belong to this subject, as stored. */
+async function knownTopics(db: D1Database, owner: string, ids: number[]): Promise<string> {
+  if (!ids.length) return '[]';
+  const { results } = await db.prepare('SELECT id FROM syllabus_topics WHERE owner = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id').bind(owner, JSON.stringify(ids)).all<{ id: number }>();
+  return JSON.stringify(results.map(t => t.id));
+}
+
 // -------------------------------------------------------------- registers
 
-const SELECT_REGISTER = 'SELECT r.*, t.name AS teacher_name FROM registers r JOIN teachers t ON t.id = r.teacher_id';
+const SELECT_REGISTER = `SELECT r.*, t.name AS teacher_name, e.name AS entered_name FROM registers r
+  JOIN teachers t ON t.id = r.teacher_id LEFT JOIN teachers e ON e.id = r.entered_by`;
+
+// A subject can have two lectures in a day, so only theory classes under an hour apart look like one class.
+const sameHour = (a: string, b: string) => `(kind = 'clinical' OR ABS(substr(${a}, 1, 2) * 60 + substr(${a}, 4, 2) - substr(${b}, 1, 2) * 60 - substr(${b}, 4, 2)) < 60)`;
 
 function getRegister(db: D1Database, id: string) {
   return db.prepare(`${SELECT_REGISTER} WHERE r.id = ?`).bind(id).first<RegisterRow>();
 }
 
 function publicRegister(r: RegisterRow) {
-  return { ...r, roster: JSON.parse(r.roster), absent: JSON.parse(r.absent), remarks: JSON.parse(r.remarks) };
+  return { ...r, roster: JSON.parse(r.roster), absent: JSON.parse(r.absent), remarks: JSON.parse(r.remarks), syllabus: JSON.parse(r.syllabus) };
 }
 
-function needOwnRegister(me: Teacher, r: RegisterRow): void {
+function needOwnRegister(me: Teacher, r: RegisterRow, now: number): void {
   if (me.admin) return;
   if (r.department_id !== me.department_id) throw forbidden('That belongs to another department.');
+  if (me.deo) {
+    if (r.entered_by === me.id && now - r.created_at < DAY) return;
+    throw forbidden(`Operators can correct their own entries for 24 hours. Ask ${r.teacher_name} or an admin.`);
+  }
   if (r.teacher_id !== me.id) throw forbidden(`Only ${r.teacher_name} or an admin can change this register.`);
 }
 
@@ -499,7 +570,7 @@ function conflict(current: RegisterRow | null): ApiError {
 async function changeRegister(db: D1Database, me: Teacher, r: RegisterRow, version: number, now: number, action: string, update: D1PreparedStatement): Promise<boolean> {
   const [, done] = await db.batch([
     db.prepare(`INSERT INTO register_changes (register_id, teacher_id, action, at, before)
-      SELECT id, ?1, ?2, ?3, json_object('date', date, 'time', time, 'topic', topic, 'absent', json(absent), 'remarks', json(remarks))
+      SELECT id, ?1, ?2, ?3, json_object('date', date, 'time', time, 'topic', topic, 'absent', json(absent), 'remarks', json(remarks), 'syllabus', json(syllabus))
       FROM registers WHERE id = ?4 AND version = ?5 AND deleted_at IS NULL`).bind(me.id, action, now, r.id, version),
     update,
   ]);
@@ -510,8 +581,7 @@ async function saveRegister(db: D1Database, me: Teacher, id: string, body: Body,
   const date = dateText(body.date, 'The date');
   // The server does not know the college's time zone; 14 hours ahead covers every one.
   if (date > new Date(now + 14 * 3_600_000).toISOString().slice(0, 10)) throw bad('The date is in the future.');
-  const time = text(body.time, 'The time', 5);
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw bad('The time is not valid.');
+  const time = timeText(body.time);
   const topic = text(body.topic, 'The topic', 200, false);
   const absent = idList(body.absent);
   const version = Number(body.version);
@@ -526,19 +596,27 @@ async function saveRegister(db: D1Database, me: Teacher, id: string, body: Body,
     const note = text(given[s], 'A remark', 100, false);
     if (note) remarks[s] = note;
   }
-  const values = { date, time, topic, absent: JSON.stringify(absent), remarks: JSON.stringify(remarks) };
+  if (me.deo && (existing?.kind ?? body.kind) !== 'clinical') throw forbidden('Operators enter clinical attendance only.');
+  const subject = existing || body.kind !== 'theory' || !body.subject_id ? null
+    : await db.prepare('SELECT id, name FROM subjects WHERE id = ?').bind(idText(body.subject_id)).first<{ id: string; name: string }>();
+  if (!existing && body.kind === 'theory' && body.subject_id && !subject) throw bad('That subject does not exist.');
+  const subjectId = existing ? existing.subject_id : subject?.id;
+  const owner = subjectId ? `s:${subjectId}` : `d:${existing?.department_id ?? idText(body.department_id)}`;
+  // A page from before syllabus topics existed does not send them: keep what is there.
+  const syllabus = body.syllabus === undefined ? existing?.syllabus ?? '[]' : await knownTopics(db, owner, idList(body.syllabus));
+  const values = { date, time, topic, absent: JSON.stringify(absent), remarks: JSON.stringify(remarks), syllabus };
 
   if (existing) {
-    needOwnRegister(me, existing);
+    needOwnRegister(me, existing, now);
     if (existing.deleted_at) throw conflict(existing);
     // A phone that lost the reply sends the same thing again: that is success, not a conflict.
     const same = (Object.keys(values) as (keyof typeof values)[]).every(k => existing[k] === values[k]);
     if (same) return { register: publicRegister(existing) };
     // Version 0 is "new". If our first copy got through but the reply did not, this is an edit of it.
-    const base = version === 0 && existing.teacher_id === me.id ? 1 : version;
+    const base = version === 0 && (existing.entered_by ?? existing.teacher_id) === me.id ? 1 : version;
     const ok = await changeRegister(db, me, existing, base, now, 'update',
-      db.prepare(`UPDATE registers SET date = ?, time = ?, topic = ?, absent = ?, remarks = ?, updated_at = ?, version = version + 1
-        WHERE id = ? AND version = ? AND deleted_at IS NULL`).bind(date, time, topic, values.absent, values.remarks, now, id, base));
+      db.prepare(`UPDATE registers SET date = ?, time = ?, topic = ?, absent = ?, remarks = ?, syllabus = ?, updated_at = ?, version = version + 1
+        WHERE id = ? AND version = ? AND deleted_at IS NULL`).bind(date, time, topic, values.absent, values.remarks, syllabus, now, id, base));
     const current = await getRegister(db, id);
     if (!ok) throw conflict(current);
     return { register: publicRegister(current!) };
@@ -560,23 +638,34 @@ async function saveRegister(db: D1Database, me: Teacher, id: string, body: Body,
   let groupId: string | null = null;
   let groupName = '';
   if (kind === 'clinical' && body.group_id) {
-    const g = await db.prepare('SELECT id, name FROM clinical_groups WHERE id = ? AND department_id = ? AND batch_id = ?')
-      .bind(idText(body.group_id), department, batch).first<{ id: string; name: string }>();
-    if (!g) throw bad('That group does not belong to this department and batch.');
-    groupId = g.id;
-    groupName = g.name;
+    groupId = idText(body.group_id);
+    const known = await db.prepare(`SELECT g.value ->> 'name' AS name FROM rosters r, json_each(r.groups) g
+      WHERE r.batch_id = ? AND g.value ->> 'id' = ? ORDER BY r.from_date DESC LIMIT 1`).bind(batch, groupId).first<string>('name');
+    // A phone that was offline may name a group the admin has since removed: keep the name it was taken under.
+    groupName = known ?? text(body.group_name, 'The group name', 40);
+  }
+  let teacherId = me.id;
+  if (me.deo) {
+    teacherId = idText(body.teacher_id);
+    if (!(await db.prepare('SELECT 1 FROM teachers WHERE id = ? AND department_id = ? AND deo = 0').bind(teacherId, department).first())) {
+      throw bad('Choose the teacher who took this class.');
+    }
   }
   // The duplicate check is part of the INSERT, so two teachers saving at once cannot both pass it.
   const inserted = await db.prepare(`INSERT INTO registers
-      (id, department_id, batch_id, kind, group_id, group_name, date, time, topic, teacher_id, roster, absent, remarks, created_at, updated_at)
-    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14
-    WHERE ?15 = 1 OR NOT EXISTS (SELECT 1 FROM registers WHERE department_id = ?2 AND batch_id = ?3 AND kind = ?4 AND group_id IS ?5 AND date = ?7 AND deleted_at IS NULL)
+      (id, department_id, batch_id, kind, group_id, group_name, date, time, topic, teacher_id, roster, absent, remarks, created_at, updated_at,
+       entered_by, subject_id, subject_name, syllabus)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?16, ?17, ?18, ?19
+    WHERE ?15 = 1 OR NOT EXISTS (SELECT 1 FROM registers WHERE (department_id = ?2 OR ?17 IS NOT NULL) AND subject_id IS ?17
+      AND batch_id = ?3 AND kind = ?4 AND group_id IS ?5 AND date = ?7 AND deleted_at IS NULL AND ${sameHour('time', '?8')})
     ON CONFLICT (id) DO NOTHING`)
-    .bind(id, department, batch, kind, groupId, groupName, date, time, topic, me.id, JSON.stringify(known), values.absent, values.remarks, now, flag(body.allow_duplicate)).run();
+    .bind(id, department, batch, kind, groupId, groupName, date, time, topic, teacherId, JSON.stringify(known), values.absent, values.remarks, now, flag(body.allow_duplicate),
+      me.deo ? me.id : null, subject?.id ?? null, subject?.name ?? '', syllabus).run();
   const current = await getRegister(db, id);
   if (!inserted.meta.changes && !current) {
-    const other = await db.prepare(`${SELECT_REGISTER} WHERE r.department_id = ? AND r.batch_id = ? AND r.kind = ? AND r.group_id IS ? AND r.date = ? AND r.deleted_at IS NULL LIMIT 1`)
-      .bind(department, batch, kind, groupId, date).first<RegisterRow>();
+    const other = await db.prepare(`${SELECT_REGISTER} WHERE (r.department_id = ?1 OR ?6 IS NOT NULL) AND r.subject_id IS ?6
+      AND r.batch_id = ?2 AND r.kind = ?3 AND r.group_id IS ?4 AND r.date = ?5 AND r.deleted_at IS NULL AND ${sameHour('r.time', '?7')} LIMIT 1`)
+      .bind(department, batch, kind, groupId, date, subject?.id ?? null, time).first<RegisterRow>();
     throw new ApiError(409, 'duplicate', other
       ? `${other.teacher_name} already took this class's attendance that day, at ${other.time}.`
       : 'This class was already marked that day.');
