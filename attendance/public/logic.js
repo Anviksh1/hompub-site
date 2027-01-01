@@ -138,22 +138,33 @@ function departmentFrom(text, departments) {
 
 const batchKey = s => s.replace(/(\d{4})\s*[-–/]\s*(?:\d{2})?(\d{2})\b/, '$1-$2').replace(/^batch\s+/i, '').trim().toLowerCase();
 
+const yearOf = s => /(?:^|\D)(20\d{2})(?!\d)/.exec(s)?.[1];
+/** The batch a file means: the same name, or the only one of that starting year. */
+function batchFrom(text, batches) {
+  const same = batches.filter(b => batchKey(b.name) === batchKey(text));
+  const year = yearOf(text);
+  const sameYear = batches.filter(b => year && yearOf(b.name) === year);
+  return [same, sameYear].find(found => found.length === 1)?.[0] ?? null;
+}
+
 /**
- * A roster workbook → {rosters, errors, unknown}. One row for each clinical batch, under ROSTER_COLUMNS.
+ * A roster workbook → {rosters, errors, unknown, unmatched}. One row for each clinical batch, under ROSTER_COLUMNS.
+ * `chosen` says which batch a name in the file means ({name: batch id}); names still unclear come back in `unmatched`.
  * Blank Batch, Starts on and Time repeat the row above. Nothing is returned for saving while there are errors.
  */
-export function rosterFromSheets(sheets, data) {
+export function rosterFromSheets(sheets, data, chosen = {}) {
   const errors = [];
+  const unmatched = new Set();
   const unknown = new Set();
   const tidy = c => String(c).replace(/\s+/g, ' ').trim();
   const key = c => tidy(c).toLowerCase();
   const isHead = r => r.some(c => key(c) === 'clinical batch') && r.some(c => key(c) === 'roll numbers');
   const sheet = sheets.find(rows => rows.some(isHead));
-  if (!sheet) return { rosters: [], errors: [`No roster was found. The sheet needs these headings: ${ROSTER_COLUMNS.join(', ')}.`], unknown: [] };
+  if (!sheet) return { rosters: [], errors: [`No roster was found. The sheet needs these headings: ${ROSTER_COLUMNS.join(', ')}.`], unknown: [], unmatched: [] };
   const top = sheet.findIndex(isHead);
   const columns = ROSTER_COLUMNS.map(name => sheet[top].findIndex(c => key(c) === name.toLowerCase() || (DAYS.includes(name) && key(c) === name.slice(0, 3).toLowerCase())));
   const absent = ROSTER_COLUMNS.filter((_, i) => columns[i] < 0);
-  if (absent.length) return { rosters: [], errors: [`These headings are missing: ${absent.join(', ')}.`], unknown: [] };
+  if (absent.length) return { rosters: [], errors: [`These headings are missing: ${absent.join(', ')}.`], unknown: [], unmatched: [] };
   const departments = data.departments.filter(x => x.active);
   const found = new Map();
   let above = ['', '', ''];
@@ -165,8 +176,10 @@ export function rosterFromSheets(sheets, data) {
     const group = row[3].replace(/^(batch|group)\s+/i, '');
     const at = `${batchName || `Row ${top + n + 2}`}, ${group || 'a row without a clinical batch'}`;
     const wrong = message => errors.push(`${at}: ${message}`);
-    const batch = data.batches.find(b => b.active && batchKey(b.name) === batchKey(batchName));
-    if (!batch) { wrong(batchName ? `there is no batch called "${batchName}".` : 'the batch is missing.'); return; }
+    if (!batchName) { wrong('the batch is missing.'); return; }
+    const batches = data.batches.filter(b => b.active);
+    const batch = batches.find(b => b.id === chosen[batchName]) ?? batchFrom(batchName, batches);
+    if (!batch) { unmatched.add(batchName); return; }
     if (!group) { wrong('its name is missing.'); return; }
     const from_date = dateFrom(startText);
     const time = timeFrom(timeText);
@@ -210,11 +223,11 @@ export function rosterFromSheets(sheets, data) {
     });
     roster.groups.push({ id: roster.ids.get(group.toLowerCase()) ?? newId(), name: group, members, days });
   });
-  if (!found.size && !errors.length) errors.push('The roster sheet has no rows.');
-  const rosters = errors.length || unknown.size ? [] : [...found.values()].map(({ ids, taken, ...r }) => ({
+  if (!found.size && !errors.length && !unmatched.size) errors.push('The roster sheet has no rows.');
+  const rosters = errors.length || unknown.size || unmatched.size ? [] : [...found.values()].map(({ ids, taken, ...r }) => ({
     ...r, doubts: rosterDoubts(r.groups, data.students.filter(s => s.batch_id === r.batch.id && s.active), data.departments),
   }));
-  return { rosters, errors, unknown: [...unknown] };
+  return { rosters, errors, unknown: [...unknown], unmatched: [...unmatched] };
 }
 
 /** What an AI (or a colleague) needs to fill the roster sheet. Roll numbers only, never names. */

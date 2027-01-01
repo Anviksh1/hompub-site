@@ -74,13 +74,20 @@ test('a roster file: printed spellings are understood, and nothing is returned w
   assert.equal(r.groups[0].id, 'gA'); // the same clinical batch as in the roster before
   assert.deepEqual(r.doubts, ['1 box is blank.', 'Friday: two batches in Shalya Tantra.']);
   const row = (i, v) => A.map((x, n) => (n === i ? v : x));
-  for (const [i, v, message] of [[0, '2021-22', /no batch called/], [1, '28/13/2026', /start date/], [2, 'morning', /time/], [4, '46036', /into a date/], [4, '1-9', /4, 5, 6, 7, 8 and 1 more are not in/]]) {
+  for (const [i, v, message] of [[1, '28/13/2026', /start date/], [2, 'morning', /time/], [4, '46036', /into a date/], [4, '1-9', /4, 5, 6, 7, 8 and 1 more are not in/]]) {
     const bad = read(row(i, v));
     assert.match(bad.errors.join(), message);
     assert.equal(bad.rosters.length, 0);
   }
   assert.match(read(A, row(3, 'B')).errors.join(), /1 is also in A/);
-  assert.deepEqual(read(row(5, 'Dravyaguna')), { rosters: [], errors: [], unknown: ['Dravyaguna'] });
+  assert.deepEqual(read(row(5, 'Dravyaguna')), { rosters: [], errors: [], unknown: ['Dravyaguna'], unmatched: [] });
+  // a batch under another name: by its year, else asked for, never guessed between two
+  const named = (names, chosen) => rosterFromSheets([[head, A]], { ...data, batches: names.map((name, i) => ({ id: i ? `b${i}` : 'b', name, active: 1 })) }, chosen);
+  assert.equal(named(['BAMS 2022-23', 'BAMS 2023-24']).rosters[0].batch.id, 'b');
+  for (const names of [['Senior', 'Junior'], ['2022 regular', '2022 odd']]) {
+    assert.deepEqual([named(names).rosters, named(names).unmatched, named(names).errors], [[], ['2022-2023'], []]);
+    assert.equal(named(names, { '2022-2023': 'b' }).rosters[0].batch.id, 'b');
+  }
   for (const [v, want] of [['28-12-2026', '2026-12-28'], ['1/2/2027', '2027-02-01'], ['28th December 2026', '2026-12-28'], ['2026-12-28', '2026-12-28']]) assert.equal(read(row(1, v)).rosters[0].from_date, want);
   for (const [v, want] of [['9:00', '09:00'], ['11.00 to 13.00', '11:00'], ['2 pm', '14:00'], ['9', '09:00']]) assert.equal(read(row(2, v)).rosters[0].time, want);
   assert.equal(read(row(1, '01-12-2026')).rosters[0].id, 'old');
