@@ -191,6 +191,23 @@ try {
     assert.deepEqual(ok(await asha('GET', 'bootstrap')).syllabus.map(x => [x.title, x.active]), [['Fever', 0], ['Pain', 1], ['Design', 1]]);
   });
 
+  await step('syllabus sessions keep their hours, points and id when uploaded again', async () => {
+    const owner = `d:${med}`;
+    const mine = async () => ok(await asha('GET', 'bootstrap')).syllabus.filter(t => t.owner === owner && t.active);
+    const point = { section: 'Eye', title: '1A. Anatomy' };
+    const session = { section: 'Eye', title: 'LH 1.1 · Parts', kind: 'LH', code: 'LH 1.1', hours: 1.5, points: ['1A'], paper: '1', term: '2' };
+    ok(await admin('PUT', 'syllabus/list', { owner, topics: [point] })); // as uploaded before sessions existed
+    const old = (await mine()).find(t => t.title === point.title);
+    ok(await admin('PUT', 'syllabus/list', { owner, topics: [{ ...point, code: '1A' }, session] }));
+    const s = (await mine()).find(t => t.kind);
+    assert.deepEqual([s.code, s.hours, s.points, s.paper, s.term], ['LH 1.1', 1.5, ['1A'], '1', '2']);
+    ok(await admin('PUT', 'syllabus/list', { owner, topics: [{ ...point, code: '1A', title: '1A. Anatomy of eye' }, { ...session, title: 'LH 1.1 · New', hours: 2 }] }));
+    const now = await mine();
+    assert.deepEqual([now.find(t => t.id === old.id).title, now.find(t => t.id === s.id).title, now.find(t => t.id === s.id).hours], ['1A. Anatomy of eye', 'LH 1.1 · New', 2]);
+    assert.equal(now.filter(t => t.code).length, 2);
+    for (const wrong of [{ kind: 'X' }, { hours: '1' }, { hours: -1 }, { code: '' }, { points: 'a' }]) no(await admin('PUT', 'syllabus/list', { owner, topics: [{ ...session, ...wrong }] }), 400);
+  });
+
   await step('deleting', async () => {
     no(await admin('DELETE', `registers/${r1}`, { version: 1 }), 409, 'conflict');
     ok(await admin('DELETE', `registers/${r1}`, { version: 3 }));

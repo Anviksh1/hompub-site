@@ -375,7 +375,7 @@ async function bootstrap(db: D1Database, me: Teacher, now: number) {
     db.prepare('SELECT id, batch_id, roll, odd, name, active FROM students'),
     db.prepare('SELECT * FROM rosters ORDER BY from_date DESC'),
     db.prepare('SELECT id, name, active FROM subjects ORDER BY name'),
-    db.prepare("SELECT id, owner, section, title, active FROM syllabus_topics WHERE ?1 IS NULL OR owner = 'd:' || ?1 OR owner LIKE 's:%' ORDER BY id").bind(scope),
+    db.prepare("SELECT id, owner, section, title, active, kind, code, hours, points, paper, term FROM syllabus_topics WHERE ?1 IS NULL OR owner = 'd:' || ?1 OR owner LIKE 's:%' ORDER BY id").bind(scope),
     // An operator needs the department's teachers, to say whose class it was.
     db.prepare(`SELECT id, name, department_id, admin, deo, active, must_change_pin FROM teachers
       WHERE ?1 IS NULL OR id = ?2 OR (?3 = 1 AND department_id = ?1 AND active = 1 AND deo = 0) ORDER BY name`).bind(scope, me.id, me.deo),
@@ -389,7 +389,7 @@ async function bootstrap(db: D1Database, me: Teacher, now: number) {
     students: students.results,
     rosters: rosters.results.map((x: any) => ({ ...x, groups: JSON.parse(x.groups) })),
     subjects: subjects.results,
-    syllabus: syllabus.results,
+    syllabus: syllabus.results.map((t: any) => ({ ...t, points: JSON.parse(t.points) })),
     groups: [], postings: [], // for pages opened before rosters existed
     teachers: teachers.results,
     registers: registers.results.map(publicRegister),
@@ -510,10 +510,29 @@ async function addTopics(db: D1Database, body: Body) {
   const owner = typeof body.owner === 'string' && /^[ds]:/.test(body.owner) ? body.owner : '';
   if (!owner || !(await db.prepare(`SELECT 1 FROM ${owner[0] === 'd' ? 'departments' : 'subjects'} WHERE id = ?`).bind(idText(owner.slice(2))).first())) throw bad('That subject does not exist.');
   if (!Array.isArray(body.topics) || !body.topics.length || body.topics.length > 1000) throw bad('Send 1 to 1000 topics at a time.');
-  const rows = body.topics.map((t: any) => ({ section: text(t?.section, 'A unit name', 400, false), title: text(t?.title, 'A topic', 600) }));
-  await db.prepare(`INSERT INTO syllabus_topics (owner, section, title)
-    SELECT ?1, j.value ->> 'section', j.value ->> 'title' FROM json_each(?2) j WHERE true ORDER BY j.key
-    ON CONFLICT (owner, section, title) DO UPDATE SET active = 1`).bind(owner, JSON.stringify(rows)).run();
+  const rows = body.topics.map((t: any) => {
+    const kind = t?.kind ?? '';
+    if (!['', 'LH', 'NLHT', 'NLHP'].includes(kind)) throw bad('A session is LH, NLHT or NLHP.');
+    const hours = kind ? t.hours : 0;
+    if (typeof hours !== 'number' || !(hours >= 0 && hours <= 100)) throw bad('The hours of a session are a number from 0 to 100.');
+    const points = t?.points ?? [];
+    if (!Array.isArray(points) || points.length > 100) throw bad('That list of points is not valid.');
+    return {
+      section: text(t?.section, 'A unit name', 400, false), title: text(t?.title, 'A topic', 600), kind, hours,
+      code: text(t?.code ?? '', 'A number', 30, kind !== ''), points: points.map((p: unknown) => text(p, 'A point number', 30)),
+      paper: text(t?.paper ?? '', 'The paper', 30, false), term: text(t?.term ?? '', 'The term', 30, false),
+    };
+  });
+  const list = JSON.stringify(rows);
+  const columns = ['section', 'title', 'kind', 'code', 'hours', 'points', 'paper', 'term'];
+  await db.batch([
+    // A numbered row that is listed already keeps its id, so registers that name it follow a corrected title.
+    db.prepare(`UPDATE OR IGNORE syllabus_topics SET active = 1, ${columns.map(c => `${c} = j.value ->> '${c}'`).join(', ')}
+      FROM json_each(?2) j WHERE owner = ?1 AND code <> '' AND code = j.value ->> 'code'`).bind(owner, list),
+    db.prepare(`INSERT INTO syllabus_topics (owner, ${columns.join(', ')})
+      SELECT ?1, ${columns.map(c => `j.value ->> '${c}'`).join(', ')} FROM json_each(?2) j WHERE true ORDER BY j.key
+      ON CONFLICT (owner, section, title) DO UPDATE SET active = 1, ${columns.slice(2).map(c => `${c} = excluded.${c}`).join(', ')}`).bind(owner, list),
+  ]);
   return { ok: true };
 }
 

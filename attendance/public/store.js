@@ -4,6 +4,8 @@
 //   att.queue.<teacher> registers saved here but not yet accepted by the server
 //   att.draft.<teacher> the register being marked, so a closed app loses nothing
 
+import { sortSyllabus } from './logic.js';
+
 const get = key => { try { return JSON.parse(localStorage.getItem(`att.${key}`)); } catch { return null; } };
 const set = (key, value) => (value === null ? localStorage.removeItem(`att.${key}`) : localStorage.setItem(`att.${key}`, JSON.stringify(value)));
 
@@ -35,7 +37,7 @@ export async function api(method, path, body) {
   return data;
 }
 
-const complete = d => d && { rosters: [], subjects: [], syllabus: [], ...d };
+const complete = d => d && { rosters: [], subjects: [], ...d, syllabus: sortSyllabus(d.syllabus ?? []) };
 
 export const store = {
   data: complete(get('data')), // a copy saved by an older version may lack the newer lists
