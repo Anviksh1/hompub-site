@@ -1,8 +1,8 @@
 // The page: screens, navigation and forms. Text is only ever set as text (h()), never as HTML.
 
 import {
-  DAYS, classTime, classTitle, coverage, describeChange, isLow, localDate, newId, ownerOf, parseStudents, parseTopics, postedOn, rosterFor,
-  rosterOn, rotateFromMonday, shareText, showDate, sortStudents, summarise, takenBy, topicsFromRows, weekday,
+  DAYS, chunk, classTime, classTitle, coverage, coveredLines, describeChange, hoursSummary, isLow, localDate, newId, ownerOf, parseStudents, parseTopics, postedOn, rosterFor,
+  rosterOn, rotateFromMonday, SESSIONS, sessionProgress, shareText, showDate, sortStudents, summarise, syllabusFromSheets, takenBy, weekday,
 } from './logic.js';
 import { api, store } from './store.js';
 import { readSheets } from './xlsx-read.js';
@@ -264,7 +264,7 @@ function newClassScreen(kind, batchId, groupId) {
   const syllabus = h('div');
   let list = [];
   const owner = () => ownerOf({ subject_id: s.subject, department_id: s.department });
-  const drawSyllabus = () => syllabus.replaceChildren(syllabusField(owner(), () => s.syllabus, v => { s.syllabus = v; }));
+  const drawSyllabus = () => syllabus.replaceChildren(syllabusField(owner(), kind, () => s.syllabus, v => { s.syllabus = v; }));
 
   function draw() {
     if (!byId(batches, s.batch)) s.batch = batches[0].id;
@@ -302,14 +302,55 @@ function newClassScreen(kind, batchId, groupId) {
     }, store.me.deo && field('Teacher who took the class', teacher), slot, h('div', { class: 'row' }, field('Date', date), field('Time', time)), field('Topic', topic), syllabus));
 }
 
+/** Type, topic, then the numbered sessions. Ticking one ticks the points it covers; any point can be unticked. */
+function pickSessions(topics, classKind, ids, onchange) {
+  const chosen = new Set(ids);
+  const sessions = topics.filter(t => t.kind);
+  const points = topics.filter(t => !t.kind);
+  const f = { kind: sessions.find(s => chosen.has(s.id))?.kind ?? (classKind === 'clinical' ? 'NLHP' : 'LH'), topic: '' };
+  const pointsOf = s => points.filter(p => s.points.includes(p.code.toUpperCase()));
+  const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search sessions', oninput: () => draw() });
+  const list = h('div', { class: 'topics sessions' });
+  const summary = h('p', { class: 'muted' });
+  const tick = (t, label = t.title) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chosen.has(t.id), onchange: e => {
+    if (e.target.checked) { chosen.add(t.id); if (t.kind) pointsOf(t).forEach(p => chosen.add(p.id)); } else {
+      chosen.delete(t.id);
+      const kept = new Set(sessions.filter(s => chosen.has(s.id)).flatMap(pointsOf));
+      if (t.kind) pointsOf(t).forEach(p => { if (!kept.has(p)) chosen.delete(p.id); });
+    }
+    const at = list.scrollTop;
+    draw();
+    list.scrollTop = at;
+  } }), label);
+  const grouped = rows => rows.flatMap((t, i) => [t.section !== rows[i - 1]?.section && h('h3', {}, t.section), tick(t)]).filter(Boolean);
+  function draw() {
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = t => words.every(w => `${t.section} ${t.title}`.toLowerCase().includes(w));
+    const found = sessions.filter(s => (!f.kind || s.kind === f.kind) && (!f.topic || s.section === f.topic) && hit(s));
+    const open = new Set([f.topic, ...topics.filter(t => chosen.has(t.id)).map(t => t.section)]);
+    const near = points.filter(p => open.has(p.section));
+    list.replaceChildren(...(near.length ? [h('h2', {}, 'Session')] : []), ...(found.length ? grouped(found) : [h('p', { class: 'muted' }, 'No session matches. Try another type or topic.')]),
+      ...(near.length ? [h('h2', {}, 'Points covered'), h('p', { class: 'muted' }, 'Untick any point you did not finish.'), ...grouped(near)] : []));
+    const picked = sessions.filter(s => chosen.has(s.id)).map(s => s.code);
+    summary.textContent = picked.length ? `Chosen: ${picked.join(', ')}` : 'No session chosen.';
+  }
+  const sections = [...new Set(topics.map(t => t.section))];
+  const d = dialog(h('h2', {}, 'Syllabus session'),
+    h('div', { class: 'type-topic' }, field('Type', select([...Object.keys(SESSIONS).map(k => [k, k]), ['', 'All']], f.kind, v => { f.kind = v; draw(); })),
+    field('Topic', select([['', 'All topics'], ...sections.map(s => [s, s])], f.topic, v => { f.topic = v; draw(); list.scrollTop = 0; }))),
+    search, list, summary, h('div', { class: 'row' }, button('Cancel', () => d.close()),
+      button('Done', () => { onchange([...chosen].sort((a, b) => a - b)); d.close(); }, 'primary')));
+  draw();
+}
+
 /** "Syllabus topics (optional)": what is chosen, and a searchable list to change it. Nothing if the subject has no list. */
-function syllabusField(owner, value, onchange) {
+function syllabusField(owner, kind, value, onchange) {
   const topics = data().syllabus.filter(t => t.owner === owner && (t.active || value().includes(t.id)));
   if (!topics.length) return '';
   const box = h('div', { class: 'field' });
   const paint = () => box.replaceChildren(h('span', {}, 'Syllabus topics'),
-    ...topics.filter(t => value().includes(t.id)).map(t => h('div', { class: 'picked' }, t.title)),
-    button(value().length ? 'Change topics' : 'Choose from syllabus (optional)', open));
+    ...topics.filter(t => value().includes(t.id)).sort((a, b) => Boolean(b.kind) - Boolean(a.kind)).map(t => h('div', { class: t.kind ? 'picked session' : 'picked' }, t.title)),
+    button(value().length ? 'Change' : 'Choose from syllabus (optional)', () => (topics.some(t => t.kind) ? pickSessions(topics, kind, value(), ids => { onchange(ids); paint(); }) : open())));
   function open() {
     const chosen = new Set(value());
     const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search topics', oninput: () => draw() });
@@ -385,7 +426,7 @@ function markScreen() {
     const time = h('input', { type: 'time', value: draft.time, required: true });
     const topic = h('input', { maxLength: 200, value: draft.topic, placeholder: 'Optional' });
     let topics = draft.syllabus ?? [];
-    const syllabus = syllabusField(ownerOf(draft), () => topics, v => { topics = v; });
+    const syllabus = syllabusField(ownerOf(draft), draft.kind, () => topics, v => { topics = v; });
     const remarks = away.map(s => [s, h('input', { maxLength: 100, value: draft.remarks[s.id] || '', placeholder: 'Remark (optional)', 'aria-label': `Remark for ${s.roll}` })]);
     const keep = () => {
       Object.assign(draft, { date: date.value, time: time.value, topic: topic.value.trim(), syllabus: topics, remarks: Object.fromEntries(remarks.filter(([, i]) => i.value.trim()).map(([s, i]) => [s.id, i.value.trim()])) });
@@ -440,7 +481,6 @@ function registerScreen(id) {
   const students = studentsOf(r);
   const absent = students.filter(s => r.absent.includes(s.id));
   const message = shareText(r, { batch: nameOf(d.batches, r.batch_id), department: nameOf(d.departments, r.department_id), students: d.students, syllabus: d.syllabus });
-  const covered = d.syllabus.filter(t => r.syllabus?.includes(t.id));
   const share = async () => {
     if (navigator.share) { try { await navigator.share({ text: message }); return; } catch (e) { if (e.name === 'AbortError') return; } }
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener');
@@ -494,7 +534,7 @@ function registerScreen(id) {
   return page(classTitle(r), '#/registers', problem,
     h('div', { class: 'card' },
       h('p', {}, `${nameOf(d.batches, r.batch_id)}, ${nameOf(d.departments, r.department_id)}`),
-      h('p', {}, `${showDate(r.date)}, ${r.time}`), r.topic && h('p', {}, `Topic: ${r.topic}`), covered.length > 0 && h('p', {}, `Syllabus: ${covered.map(t => t.title).join('; ')}`),
+      h('p', {}, `${showDate(r.date)}, ${r.time}`), r.topic && h('p', {}, `Topic: ${r.topic}`), coveredLines(d.syllabus, r).map(line => h('p', {}, line)),
       h('p', { class: 'count' }, h('span', {}, 'Present ', h('b', {}, r.roster.length - r.absent.length)), h('span', { class: 'bad' }, 'Absent ', h('b', {}, r.absent.length))),
       absent.length ? h('ul', { class: 'away' }, absent.map(s => h('li', {}, h('b', {}, s.roll), ' ', s.name, r.remarks[s.id] && h('em', {}, ` ${r.remarks[s.id]}`)))) : h('p', {}, 'No one was absent.'),
       h('p', { class: 'muted' }, r.waiting ? (r.problem ? '' : 'Saved on this phone, waiting to upload.') : `Saved. Taken by ${takenBy(r)}.`)),
@@ -542,6 +582,20 @@ const owners = () => [
   ...(store.me.deo ? [] : active(data().subjects).map(x => [`s:${x.id}`, x.name])),
 ];
 
+function sessionReport(progress) {
+  const { totals, groups } = hoursSummary(progress);
+  const note = s => (s.status === 'Pending' ? '' : ` ${s.done} of ${s.hours} h, ${s.dates.map(showDate).join(', ')}${s.finished.length && s.status === 'Partly' ? `; done by ${s.finished.join(', ')}` : ''}`);
+  return [h('h2', {}, 'Syllabus hours in these dates'),
+    h('table', { class: 'summary hours' }, h('thead', {}, h('tr', {}, ['Type', 'Done', 'Allotted', '%'].map(x => h('th', {}, x)))),
+      h('tbody', {}, [...totals, ...groups].map(r => h('tr', {}, h('th', { scope: 'row' }, r.kind), h('td', {}, r.done), h('td', {}, r.allotted), h('td', {}, r.percent === null ? '–' : `${(r.percent * 100).toFixed(1)}%`))))),
+    groups.length > 0 && h('p', { class: 'muted' }, 'NLHP counts only what every clinical batch has completed.'),
+    Object.keys(SESSIONS).map(k => {
+      const list = progress.filter(s => s.kind === k);
+      return list.length > 0 && h('details', {}, h('summary', {}, `${k}: ${list.filter(s => s.status === 'Done').length} of ${list.length} sessions done`),
+        list.map(s => h('p', { class: s.status === 'Pending' ? 'muted' : '' }, s.status === 'Done' ? '✓ ' : '', s.title, h('small', {}, note(s)))));
+    })];
+}
+
 function reportsScreen() {
   const d = data();
   view.owner ??= `d:${store.me.department_id}`;
@@ -569,6 +623,7 @@ function reportsScreen() {
     registers = registers.filter(r => ownerOf(r) === view.owner); // a department's list also has its shared-subject classes
     const ctx = {
       syllabus: d.syllabus.filter(t => t.owner === view.owner),
+      groups: (rosterOn(d, view.batch, view.to)?.groups ?? []).map(g => g.name),
       department: owners().find(([v]) => v === view.owner)?.[1] ?? '', batch: nameOf(d.batches, view.batch), from: view.from, to: view.to,
       low: d.low_percent, students: d.students.filter(s => s.batch_id === view.batch), registers,
     };
@@ -576,7 +631,8 @@ function reportsScreen() {
     const held = kind => registers.filter(r => r.kind === kind).length;
     const cell = t => h('td', { class: isLow(t, d.low_percent) ? 'low' : '' }, t.held ? [h('b', {}, `${t.percent}%`), h('span', {}, `${t.present}/${t.held}`)] : '–');
     const waiting = store.queue.length;
-    const topics = coverage(ctx.syllabus, registers);
+    const progress = sessionProgress(ctx.syllabus, registers, ctx.groups);
+    const topics = coverage(ctx.syllabus.filter(t => !t.kind), registers);
     const done = topics.filter(t => t.dates.length).length;
     out.replaceChildren(
       waiting ? h('p', { class: 'card notice' }, `${waiting} register${waiting > 1 ? 's' : ''} on this phone ${waiting > 1 ? 'are' : 'is'} not uploaded yet, so not counted here.`) : '',
@@ -584,7 +640,8 @@ function reportsScreen() {
       registers.length ? h('div', { class: 'row' },
         button('Download Excel', () => download(excelRegister(ctx), `attendance ${ctx.batch} ${ctx.department} ${ctx.from} to ${ctx.to}.xlsx`), 'primary'),
         button('PDF or print', () => print(ctx))) : '',
-      topics.length ? h('details', {}, h('summary', {}, `Syllabus: ${done} of ${topics.length} topics covered in these dates`),
+      progress.length ? h('section', {}, sessionReport(progress)) : '',
+      topics.length ? h('details', {}, h('summary', {}, `Syllabus ${progress.length ? 'points' : 'topics'}: ${done} of ${topics.length} covered in these dates`),
         topics.map(t => h('p', { class: t.dates.length ? '' : 'muted' }, t.dates.length ? '✓ ' : '', t.title, h('small', {}, t.dates.length ? ` ${t.dates.map(showDate).join(', ')}` : ' not yet')))) : '',
       registers.length ? h('table', { class: 'summary' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Student'), h('th', {}, 'Theory'), h('th', {}, 'Clinical'))),
@@ -726,13 +783,18 @@ function syllabusScreen() {
   const d = data();
   view.owner ??= `d:${store.me.department_id}`;
   const topics = d.syllabus.filter(t => t.owner === view.owner && t.active);
+  const sessions = topics.filter(t => t.kind).length;
   const text = h('textarea', { rows: 6, required: true, placeholder: 'Unit\tTopic' });
   const file = h('input', { type: 'file', required: true, accept: '.xlsx' });
   const save = async rows => {
     if (!rows.length) throw new Error('No topics were found.');
     const subject = owners().find(([v]) => v === view.owner)[1];
-    if (!(await confirmBox(`Add ${rows.length} topics to ${subject}? The first is "${rows[0].title}" and the last is "${rows.at(-1).title}". Any already listed stay as they are.`, 'Add topics'))) return;
-    await api('PUT', 'syllabus/list', { owner: view.owner, topics: rows });
+    const sessions = rows.filter(r => r.kind);
+    const what = sessions.length
+      ? `${sessions.length} sessions (${Object.keys(SESSIONS).map(k => `${k} ${sessions.filter(s => s.kind === k).reduce((n, s) => n + s.hours, 0)} hours`).join(', ')}) and ${rows.length - sessions.length} points`
+      : `${rows.length} topics`;
+    if (!(await confirmBox(`Add ${what} to ${subject}? The first is "${rows[0].title}" and the last is "${rows.at(-1).title}". Those already listed are updated, not repeated.`, 'Add to syllabus'))) return;
+    for (const part of chunk(rows, 300)) await api('PUT', 'syllabus/list', { owner: view.owner, topics: part });
     await store.refresh();
     toast('Topics saved.');
     render();
@@ -743,15 +805,16 @@ function syllabusScreen() {
   return page('Syllabus topics', '#/more', field('Subject', select(owners(), view.owner, v => { view.owner = v; render(); })),
     form('Add from Excel', async () => {
       if (file.files[0].size > 5_000_000) throw new Error('That file is too big.');
-      const sheets = (await readSheets(file.files[0])).map(topicsFromRows);
-      await save((sheets.find(s => s.named) ?? sheets[0])?.topics ?? []);
-    }, field('Excel file', file, 'The sheet needs the headings Topic and Point. Topic No, Point No, Paper and Term are used if they are there.')),
+      const { topics: rows, errors } = syllabusFromSheets(await readSheets(file.files[0]));
+      if (errors.length) throw new Error(`Please correct the file: ${errors.slice(0, 4).join(' ')}${errors.length > 4 ? ` And ${errors.length - 4} more.` : ''}`);
+      await save(rows);
+    }, field('Excel file', file, 'One sheet with the points (Topic No, Topic, Point No, Point, Paper, Term) and, for hours, one with the sessions (Topic No, Topic, Type, Session No, Session title, Points, Hours, Paper, Term).')),
     h('details', {}, h('summary', {}, 'Type or paste topics instead'),
       form('Add topics', () => save(parseTopics(text.value)), field('Paste topics', text, 'Two columns from Excel (unit, topic), or one topic on each line.'))),
-    h('h2', {}, `${topics.length} topics`),
-    topics.length > 1 && button('Remove all', () => remove(topics, `all ${topics.length} topics`), 'danger'),
+    h('h2', {}, sessions ? `${sessions} sessions, ${topics.length - sessions} points` : `${topics.length} topics`),
+    topics.length > 1 && button('Remove all', () => remove(topics, `all ${topics.length} entries`), 'danger'),
     topics.map((t, i) => [t.section && t.section !== topics[i - 1]?.section && h('h3', {}, t.section),
-      h('div', { class: 'card item' }, h('div', {}, t.title), button('Remove', () => remove([t], `"${t.title}"`)))]));
+      h('div', { class: 'card item' }, h('div', {}, t.title, t.kind && h('span', {}, `${t.hours} h${t.points.length ? `, points ${t.points.join(', ')}` : ''}`)), button('Remove', () => remove([t], `"${t.title}"`)))]));
 }
 
 // ------------------------------------------------------------ more / admin

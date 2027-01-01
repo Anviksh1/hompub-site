@@ -29,8 +29,11 @@ used for HomPub Quiz.
 7. **Roster**: for each batch, enter the clinical batches (`71-77, O1-O9` is a valid
    list) and who goes where from Monday to Saturday. For a new roster, use
    **Copy to a new roster** and give its start date.
-8. **More → Syllabus topics** (optional): upload an Excel file with the headings
-   Topic and Point; Topic No, Point No, Paper and Term are used if present.
+8. **More → Syllabus topics** (optional): upload an Excel file. One sheet lists the
+   points: Topic No, Topic, Point No, Point, Paper, Term. To count hours, a second
+   sheet lists the sessions: Topic No, Topic, Type (LH, NLHT or NLHP), Session No,
+   Session title, Points (`1A, 1B`), Hours, Paper, Term. Uploading a corrected file
+   updates what is there.
    **More → Shared subjects** (optional): theory subjects that several departments
    teach, such as Research Methodology.
 9. On each phone, open the address and choose **Add to Home Screen**.
@@ -62,6 +65,9 @@ Every change to a register is kept with who made it, the time and what it said b
   Group A does not count against Group B.
 - Percentages are per department, with theory and clinical separate. Theory of a
   shared subject is counted under that subject, across departments.
+- Syllabus hours: each class that names a session counts 1 hour of it (a practical,
+  NLHP, 2 hours), up to the hours allotted. A practical is complete for the batch only
+  when every clinical batch on the roster has had it.
 - Two theory classes of a subject for one batch on one day are treated as the same
   class only if they start less than an hour apart.
 

@@ -81,42 +81,124 @@ export function rotateFromMonday(groups) {
 
 // ---------------------------------------------------------------- syllabus
 
-const HEADINGS = { 'topic no': 'topicNo', topic: 'topic', 'point no': 'pointNo', point: 'point', paper: 'paper', term: 'term' };
+const HEADINGS = {
+  'topic no': 'topicNo', topic: 'topic', 'point no': 'pointNo', point: 'point', paper: 'paper', term: 'term',
+  type: 'kind', 'session type': 'kind', 'session no': 'code', 'session title': 'title', points: 'points', hours: 'hours',
+};
+/** Session types, and the hours one class of each counts for. */
+export const SESSIONS = { LH: { name: 'Lecture', unit: 1 }, NLHT: { name: 'Non-lecture theory', unit: 1 }, NLHP: { name: 'Non-lecture practical', unit: 2 } };
 
 /**
- * Rows of a syllabus sheet → [{section, title}].
- * With a heading row naming Topic and Point (Topic No, Point No, Paper and Term are optional),
- * each point is a title under its topic. Otherwise: unit, then topic, or just a topic.
- * Blank units repeat the one above, as merged cells do.
+ * Rows of a syllabus sheet → {named, sessions, topics, errors}.
+ * Points sheet: headings Topic and Point (Topic No, Point No, Paper and Term are optional).
+ * Sessions sheet: headings Topic, Type, Session No, Session title and Hours (Points as well).
+ * Without headings: unit, then topic, or just a topic. Blank units repeat the one above, as merged cells do.
  */
 export function topicsFromRows(rows) {
-  const clean = rows.map(r => r.map(c => String(c).replace(/\s+/g, ' ').trim())).filter(r => r.some(Boolean));
-  const head = (clean[0] ?? []).map(c => HEADINGS[c.toLowerCase().replace(/[.:]/g, '')]);
-  const named = head.includes('topic') && head.includes('point');
-  const out = [];
+  const clean = rows.map((r, i) => ({ at: i + 1, cells: r.map(c => String(c).replace(/\s+/g, ' ').trim()) })).filter(r => r.cells.some(Boolean));
+  const head = (clean[0]?.cells ?? []).map(c => HEADINGS[c.toLowerCase().replace(/[.:]/g, '')]);
+  const sessions = ['topic', 'kind', 'code', 'title'].every(k => head.includes(k));
+  const named = sessions || (head.includes('topic') && head.includes('point'));
+  const topics = [];
+  const errors = [];
   const seen = new Set();
   let section = '';
-  for (const row of named ? clean.slice(1) : clean) {
-    let title;
+  for (const { at, cells: row } of named ? clean.slice(1) : clean) {
+    let t;
     if (named) {
       const c = Object.fromEntries(head.map((k, i) => [k, row[i] ?? '']));
-      const where = [c.paper && `Paper ${c.paper}`, c.term && `Term ${c.term}`].filter(Boolean).join(', ');
+      const { paper = '', term = '' } = c;
+      const where = [paper && `Paper ${paper}`, term && `Term ${term}`].filter(Boolean).join(', ');
       if (c.topic) section = `${c.topicNo ? `${c.topicNo}. ` : ''}${c.topic}${where ? ` (${where})` : ''}`;
-      title = c.point && `${c.pointNo ? `${c.pointNo}. ` : ''}${c.point}`;
+      if (sessions) {
+        const kind = c.kind.toUpperCase();
+        if (!SESSIONS[kind]) errors.push(`Row ${at}: the type is LH, NLHT or NLHP.`);
+        if (!c.code || !c.title) errors.push(`Row ${at}: the session number or title is missing.`);
+        if (!c.hours || !(Number(c.hours) >= 0 && Number(c.hours) <= 100)) errors.push(`Row ${at}: the hours are missing or not a number.`);
+        t = { section, title: `${c.code} · ${c.title}`, kind, code: c.code, hours: Number(c.hours), points: (c.points ?? '').split(/[,;]/).map(p => p.trim().toUpperCase()).filter(Boolean), paper, term };
+      } else t = { section, title: c.point && `${c.pointNo ? `${c.pointNo}. ` : ''}${c.point}`, code: c.pointNo ?? '', paper, term };
     } else {
       if (row.length > 1 && row[0]) section = row[0];
-      title = row.length > 1 ? row.slice(1).filter(Boolean).join(', ') : row[0];
+      t = { section, title: row.length > 1 ? row.slice(1).filter(Boolean).join(', ') : row[0] };
     }
-    const key = JSON.stringify([section, title]);
-    if (title && !seen.has(key)) { seen.add(key); out.push({ section, title }); }
+    const key = JSON.stringify(sessions ? t.code : [section, t.title]);
+    if (sessions && seen.has(key)) errors.push(`Row ${at}: ${t.code} is there twice.`);
+    if (t.title && !seen.has(key)) { seen.add(key); topics.push(t); }
   }
-  return { named, topics: out };
+  return { named, sessions, topics, errors };
+}
+
+/** A whole workbook: its points sheet and its sessions sheet together. */
+export function syllabusFromSheets(sheets) {
+  const read = sheets.map(topicsFromRows);
+  const points = read.find(s => s.named && !s.sessions)?.topics ?? [];
+  const sessions = read.find(s => s.sessions);
+  if (!points.length && !sessions) return { topics: read[0]?.topics ?? [], errors: [] };
+  const known = new Set(points.map(p => p.code.toUpperCase()));
+  const unknown = points.length ? (sessions?.topics ?? []).flatMap(s => s.points.filter(p => !known.has(p)).map(p => `${s.code}: there is no point ${p}.`)) : [];
+  return { topics: [...points, ...(sessions?.topics ?? [])], errors: [...(sessions?.errors ?? []), ...unknown] };
 }
 
 /** The same, from cells copied in Excel: tabs between columns. */
 export const parseTopics = text => topicsFromRows(text.split(/\r?\n/).map(l => l.split('\t').map(c => c.replace(/^"|"$/g, '')))).topics;
 
 export const ownerOf = r => (r.subject_id ? `s:${r.subject_id}` : `d:${r.department_id}`);
+
+/** Numbered rows in the order of their numbers, after any without one. */
+export function sortSyllabus(list) {
+  const natural = new Intl.Collator('en', { numeric: true }).compare;
+  return [...list].sort((a, b) => Boolean(a.code) - Boolean(b.code) || (a.code ? natural(a.section, b.section) || natural(a.code, b.code) : a.id - b.id));
+}
+
+/** What a register covered, as lines of text. */
+export function coveredLines(syllabus, register) {
+  const covered = syllabus.filter(t => register.syllabus?.includes(t.id));
+  const titles = list => list.map(t => t.title).join('; ');
+  const sessions = covered.filter(t => t.kind);
+  const points = covered.filter(t => !t.kind);
+  return [sessions.length && `Session: ${titles(sessions)}`, points.length && `${sessions.length ? 'Points' : 'Syllabus'}: ${titles(points)}`].filter(Boolean);
+}
+
+/**
+ * Hours done for each session. A class counts one hour (a practical two), up to the hours allotted.
+ * A practical is taken by each clinical batch separately: `done` is what every batch has completed,
+ * and `groups` is each batch's own hours. A practical taken with the whole batch counts for all.
+ */
+export function sessionProgress(syllabus, registers, groupNames) {
+  return syllabus.filter(t => t.kind).map(s => {
+    const taken = registers.filter(r => r.syllabus?.includes(s.id));
+    const unit = SESSIONS[s.kind].unit;
+    const of = list => ({ hours: Math.min(s.hours, list.length * unit), full: list.length > 0 && list.length * unit >= s.hours });
+    const split = s.kind === 'NLHP' && groupNames.length > 0;
+    const parts = split ? groupNames.map(name => [name, of(taken.filter(r => !r.group_name || r.group_name === name))]) : [['', of(taken)]];
+    return {
+      ...s, dates: [...new Set(taken.map(r => r.date))].sort(), teachers: [...new Set(taken.map(r => r.teacher_name))],
+      done: Math.min(...parts.map(([, p]) => p.hours)),
+      groups: split ? Object.fromEntries(parts.map(([name, p]) => [name, p.hours])) : null,
+      finished: split ? parts.filter(([, p]) => p.full).map(([name]) => name) : [],
+      status: parts.every(([, p]) => p.full) ? 'Done' : taken.length ? 'Partly' : 'Pending',
+    };
+  }).filter(s => s.active || s.dates.length);
+}
+
+/** Rows of hours for the report: each paper, term and type, then totals, then each clinical batch's practicals. */
+export function hoursSummary(progress) {
+  const row = (paper, term, kind, list, hours = s => s.done) => {
+    const allotted = list.reduce((n, s) => n + s.hours, 0);
+    const done = list.reduce((n, s) => n + hours(s), 0);
+    return { paper, term, kind, sessions: list.length, allotted, done, percent: allotted ? done / allotted : null };
+  };
+  const kinds = Object.keys(SESSIONS);
+  const groups = Object.keys(progress.find(s => s.groups)?.groups ?? {});
+  const practical = progress.filter(s => s.groups);
+  const terms = [...new Map(progress.map(s => [`${s.paper}|${s.term}`, s])).values()].sort((a, b) => `${a.paper}|${a.term}`.localeCompare(`${b.paper}|${b.term}`, 'en', { numeric: true }));
+  const some = r => r.sessions;
+  return {
+    terms: terms.flatMap(t => kinds.map(k => row(t.paper, t.term, k, progress.filter(s => s.paper === t.paper && s.term === t.term && s.kind === k))).filter(some)),
+    totals: [...kinds.map(k => row('All', 'All', k, progress.filter(s => s.kind === k))).filter(some), row('All', 'All', 'Total', progress)],
+    groups: groups.map(g => row('All', 'All', `NLHP, batch ${g}`, practical, s => s.groups[g])),
+  };
+}
 
 /** Each topic with the dates it was taught, for the registers given. */
 export function coverage(topics, registers) {
@@ -183,14 +265,13 @@ export const takenBy = r => `${r.teacher_name}${r.entered_name ? `, entered by $
 
 /** The message shared after a class. Asterisks are WhatsApp's bold. */
 export function shareText(register, { batch, department, students, syllabus = [] }) {
-  const covered = syllabus.filter(t => register.syllabus?.includes(t.id)).map(t => t.title);
   const absent = sortStudents(register.absent.map(id => students.find(s => s.id === id)).filter(Boolean));
   return [
     `*Attendance: ${classTitle(register)}*`,
     `${batch}, ${department}`,
     `${showDate(register.date)}, ${register.time}`,
     ...(register.topic ? [`Topic: ${register.topic}`] : []),
-    ...(covered.length ? [`Syllabus: ${covered.join('; ')}`] : []),
+    ...coveredLines(syllabus, register),
     `Present: ${register.roster.length - register.absent.length} of ${register.roster.length}`,
     absent.length ? `*Absent (${absent.length}):* ${absent.map(s => s.roll).join(', ')}` : 'No one was absent.',
   ].join('\n');
